@@ -72,6 +72,8 @@ pub struct Settings {
     /// Empty means the default, Pictures\Snapich.
     pub folder: String,
     pub format: Format,
+    /// Frames per second for video.
+    pub fps: u32,
 }
 
 impl Default for Settings {
@@ -81,6 +83,7 @@ impl Default for Settings {
             full_screen: Hotkey::NONE,
             folder: String::new(),
             format: Format::Png,
+            fps: 30,
         }
     }
 }
@@ -96,6 +99,7 @@ impl Settings {
                 "full_screen_hotkey" => s.full_screen = hotkey.unwrap_or(s.full_screen),
                 "folder" => s.folder = value.trim().into(),
                 "format" if value.trim() == "jpg" => s.format = Format::Jpeg,
+                "fps" if value.trim() == "60" => s.fps = 60,
                 _ => {}
             }
         }
@@ -103,11 +107,12 @@ impl Settings {
     }
     pub fn to_text(&self) -> String {
         format!(
-            "select_hotkey={}\r\nfull_screen_hotkey={}\r\nfolder={}\r\nformat={}\r\n",
+            "select_hotkey={}\r\nfull_screen_hotkey={}\r\nfolder={}\r\nformat={}\r\nfps={}\r\n",
             self.select.0,
             self.full_screen.0,
             self.folder,
-            self.format.extension()
+            self.format.extension(),
+            self.fps
         )
     }
 }
@@ -123,6 +128,7 @@ mod tests {
             full_screen: Hotkey::new(CTRL | SHIFT, b'F'),
             folder: "D:\\Shots = mine".into(),
             format: Format::Jpeg,
+            fps: 60,
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
         assert_eq!(Settings::parse(&Settings::default().to_text()), Settings::default());
@@ -131,7 +137,7 @@ mod tests {
     #[test]
     fn damaged_settings_fall_back_to_defaults() {
         let unsafe_key = b'S' as u16;
-        let text = format!("junk\nselect_hotkey={unsafe_key}\nfull_screen_hotkey=x\nformat=bmp");
+        let text = format!("junk\nselect_hotkey={unsafe_key}\nfull_screen_hotkey=x\nformat=bmp\nfps=7");
         assert_eq!(Settings::parse(&text), Settings::default());
     }
 

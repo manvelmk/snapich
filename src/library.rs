@@ -16,7 +16,7 @@ use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -62,6 +62,9 @@ struct Entry {
 impl Entry {
     fn key(&self) -> Key {
         (self.path.clone(), self.modified)
+    }
+    fn is_video(&self) -> bool {
+        images::is_video(&self.path)
     }
 }
 
@@ -298,7 +301,7 @@ fn scan(dir: &Path) -> Vec<Entry> {
         .filter_map(|e| {
             let path = e.path();
             let extension = path.extension()?.to_str()?.to_lowercase();
-            if !["png", "jpg", "jpeg"].contains(&extension.as_str()) {
+            if !["png", "jpg", "jpeg", "mp4"].contains(&extension.as_str()) {
                 return None;
             }
             let info = e.metadata().ok().filter(|m| m.is_file())?;
@@ -415,7 +418,7 @@ fn update_status() {
 /// Runs on worker threads until the window closes.
 fn make_thumbnails(jobs: &Jobs, target: isize) {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     loop {
         let job = {
@@ -431,7 +434,7 @@ fn make_thumbnails(jobs: &Jobs, target: isize) {
                 }
             }
         };
-        let image = images::decode(&job.key.0, Some(job.size)).ok();
+        let image = images::thumbnail(&job.key.0, job.size).ok();
         let done = Box::into_raw(Box::new(Thumbnail { key: job.key, size: job.size, image }));
         unsafe {
             let hwnd = HWND(target as *mut _);
@@ -567,7 +570,8 @@ fn copy(chosen: &[Entry]) {
     let paths: Vec<String> = chosen.iter().map(|e| e.path.display().to_string()).collect();
     let files = file_drop(&paths);
     let mut blocks = Vec::new();
-    if let [one] = chosen {
+    let one = chosen.first().filter(|e| chosen.len() == 1 && !e.is_video());
+    if let Some(one) = one {
         match images::decode(&one.path, None) {
             Ok(i) => {
                 let all = pixels::Rect { left: 0, top: 0, right: i.w as i32, bottom: i.h as i32 };

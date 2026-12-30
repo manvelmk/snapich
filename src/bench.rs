@@ -75,7 +75,7 @@ pub fn run(hwnd: HWND, real_uses: &[overlay::Timing]) -> String {
 
     let mut shown = Vec::new();
     for _ in 0..ROUNDS {
-        match overlay::show(hwnd) {
+        match overlay::show(hwnd, false) {
             Ok(timing) => shown.push(timing),
             Err(e) => {
                 let _ = writeln!(r, "Selection screen failed: {e}\r");

@@ -30,13 +30,13 @@ VIAddVersionKey LegalCopyright "MIT License"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-; Asks a running Snapich to quit, which lets it finish saving, and waits up to five seconds.
+; Asks a running Snapich to quit, which lets it finish saving, and waits up to fifteen seconds.
 !macro CloseSnapich
   StrCpy $1 0
   ${Do}
     FindWindow $0 "SnapichWindow"
     ${If} $0 == 0
-    ${OrIf} $1 >= 25
+    ${OrIf} $1 >= 75
       ${ExitDo}
     ${EndIf}
     SendMessage $0 ${WM_CLOSE} 0 0 /TIMEOUT=1000

@@ -80,6 +80,11 @@ pub fn windows(skip: HWND) -> Vec<Window> {
     search.found
 }
 
+/// Where a window is on the desktop, if it can be seen.
+pub fn window_rect(hwnd: HWND) -> Option<Rect> {
+    visible_rect(hwnd)
+}
+
 fn visible_rect(hwnd: HWND) -> Option<Rect> {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {

@@ -18,6 +18,7 @@ use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TY
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::WinRT::Direct3D11::{
@@ -48,8 +49,9 @@ pub struct Recorder {
     thread: JoinHandle<()>,
 }
 
-/// Counts of what happened, for checking performance.
+/// Counts of what happened, for checking performance. Read only in the report of `--record`.
 #[derive(Default, Debug)]
+#[allow(dead_code)]
 pub struct Stats {
     pub size: (i32, i32),
     pub method: &'static str,
@@ -97,6 +99,10 @@ fn record(target: Target, work_file: &Path, result: &Path, fps: u32, shared: &Sh
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let mf = Mf::start()?;
+    // The selection screen has just been hidden. Wait until it is really gone.
+    for _ in 0..3 {
+        let _ = unsafe { DwmFlush() };
+    }
     let mut source = Source::open(target)?;
     let (w, h) = source.size();
     let (vw, vh) = pixels::video_size(w, h);
@@ -105,6 +111,13 @@ fn record(target: Target, work_file: &Path, result: &Path, fps: u32, shared: &Sh
 
     let mut clean = Bitmap::new(w, h)?; // the picture without the mouse pointer
     let mut frame = Bitmap::new(vw, vh)?; // what goes into the video
+    if let Target::Area(r) = target {
+        let _ = capture::gdi_into(&mut clean, r.left, r.top); // in case nothing moves at first
+    }
+    let wait = Instant::now();
+    while !source.update(&mut clean)? && wait.elapsed() < Duration::from_millis(300) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let mut nv12 = Vec::new();
     let mut pointer = None;
     let step = SECOND / fps as i64;
@@ -124,7 +137,13 @@ fn record(target: Target, work_file: &Path, result: &Path, fps: u32, shared: &Sh
             continue;
         }
         let t = Instant::now();
-        let new_picture = source.update(&mut clean)?;
+        let new_picture = match source.update(&mut clean) {
+            Ok(new) => new,
+            Err(e) => {
+                failure = Some(e);
+                break;
+            }
+        };
         let now = source.pointer();
         if new_picture || now != pointer || nv12.is_empty() {
             pointer = now;
@@ -139,7 +158,7 @@ fn record(target: Target, work_file: &Path, result: &Path, fps: u32, shared: &Sh
         stats.late += (number - last - 1) as u64;
         let t = Instant::now();
         if let Err(e) = writer.write(&nv12, number * step, step) {
-            failure = Some(e); // such as a full disk: still try to keep what there is
+            failure = Some(e); // such as a full disk
             break;
         }
         stats.encode_ms += t.elapsed().as_secs_f64() * 1000.0;
@@ -153,15 +172,17 @@ fn record(target: Target, work_file: &Path, result: &Path, fps: u32, shared: &Sh
             None => next = Instant::now(),
         }
     }
-    let finished = writer.finish();
+    let failure = failure.or(writer.finish().err());
     drop(source);
-    if let Some(e) = failure {
-        return Err(e); // the work file stays, and is recovered at the next start
+    // Whatever went wrong, keep what there is. If this fails, the next start tries again.
+    let saved = save(&mf, work_file, result);
+    match failure {
+        None => saved.map(|_| stats),
+        Some(e) if saved.is_ok() => {
+            Err(Error::new(e.code(), format!("{} What was recorded until then is saved.", e.message())))
+        }
+        Some(e) => Err(e),
     }
-    finished?;
-    mf.rewrap(work_file, result)?;
-    let _ = std::fs::remove_file(work_file);
-    Ok(stats)
 }
 
 /// Turns a work file left behind by a crash into an ordinary recording.
@@ -169,9 +190,21 @@ pub fn recover(work_file: &Path, result: &Path) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    Mf::start()?.rewrap(work_file, result)?;
-    let _ = std::fs::remove_file(work_file);
-    Ok(())
+    save(&Mf::start()?, work_file, result)
+}
+
+/// Makes the final file. The work file goes away only once that has worked.
+fn save(mf: &Mf, work_file: &Path, result: &Path) -> Result<()> {
+    let saved = mf.rewrap(work_file, result);
+    if saved.is_err() {
+        let _ = std::fs::remove_file(result); // incomplete
+    }
+    // A file this small was cut off before its first picture, so there is nothing to save.
+    let empty = std::fs::metadata(work_file).is_ok_and(|m| m.len() < 10_000);
+    if saved.is_ok() || empty {
+        let _ = std::fs::remove_file(work_file);
+    }
+    saved.map(|_| ())
 }
 
 /// The mouse pointer's shape and position in the picture.
@@ -343,6 +376,8 @@ struct Duplication {
     screen: Rect,
     output: IDXGIOutput1,
     duplication: Option<IDXGIOutputDuplication>,
+    /// No picture has been read since the duplication began.
+    fresh: bool,
     staging: Staging,
 }
 
@@ -367,7 +402,7 @@ impl Duplication {
                     let output: IDXGIOutput1 = output.cast()?;
                     let duplication = Some(output.DuplicateOutput(&device)?);
                     let staging = Staging::new(device, context, area.width(), area.height())?;
-                    return Ok(Duplication { area, screen, output, duplication, staging });
+                    return Ok(Duplication { area, screen, output, duplication, fresh: true, staging });
                 }
             }
             unreachable!()
@@ -379,6 +414,7 @@ impl Duplication {
             if self.duplication.is_none() {
                 // Lost when the resolution changes or Windows shows a password prompt.
                 self.duplication = self.output.DuplicateOutput(&self.staging.device).ok();
+                self.fresh = true;
             }
             let Some(duplication) = &self.duplication else { return false };
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -392,7 +428,7 @@ impl Duplication {
                 }
             }
             // A zero time means that only the pointer has moved.
-            let copied = info.LastPresentTime != 0
+            let copied = (info.LastPresentTime != 0 || self.fresh)
                 && resource.and_then(|r| r.cast::<ID3D11Texture2D>().ok()).is_some_and(|t| {
                     let mut d = D3D11_TEXTURE2D_DESC::default();
                     t.GetDesc(&mut d);
@@ -401,6 +437,7 @@ impl Duplication {
                     self.staging.read(&t, x, y, w, h, to).is_ok()
                 });
             let _ = duplication.ReleaseFrame();
+            self.fresh &= !copied;
             copied
         }
     }

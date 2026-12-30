@@ -24,6 +24,8 @@ mod output;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
+mod record_bar;
+#[cfg(windows)]
 mod recorder;
 #[cfg(windows)]
 mod settings_window;

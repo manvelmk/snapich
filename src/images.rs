@@ -3,9 +3,12 @@
 use crate::library_model::fit;
 use std::path::Path;
 use windows::core::{Error, Result};
-use windows::Win32::Foundation::E_FAIL;
+use windows::core::HSTRING;
+use windows::Win32::Foundation::{E_FAIL, SIZE};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_THUMBNAILONLY};
 
 /// Top-down 32-bit BGR pixels.
 pub struct Decoded {
@@ -46,5 +49,44 @@ pub fn decode(path: &Path, max: Option<(u32, u32)>) -> Result<Decoded> {
         let mut bgr = vec![0; sw as usize * sh as usize * 4];
         converter.CopyPixels(std::ptr::null(), sw * 4, &mut bgr)?;
         Ok(Decoded { w: sw, h: sh, bgr })
+    }
+}
+
+pub fn is_video(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+}
+
+/// A small version of a capture that fits `max`. For video this is the picture Explorer shows.
+pub fn thumbnail(path: &Path, max: (u32, u32)) -> Result<Decoded> {
+    if !is_video(path) {
+        return decode(path, Some(max));
+    }
+    unsafe {
+        let item: IShellItemImageFactory =
+            SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        let bmp = item.GetImage(SIZE { cx: max.0 as i32, cy: max.1 as i32 }, SIIGBF_THUMBNAILONLY)?;
+        let mut size = BITMAP::default();
+        GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some((&raw mut size).cast()));
+        let (w, h) = (size.bmWidth, size.bmHeight.abs());
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bgr = vec![0u8; w as usize * h as usize * 4];
+        let dc = CreateCompatibleDC(None);
+        let rows = GetDIBits(dc, bmp, 0, h as u32, Some(bgr.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(bmp.into());
+        if rows == 0 {
+            return Err(Error::new(E_FAIL, "the picture could not be read"));
+        }
+        Ok(Decoded { w: w as u32, h: h as u32, bgr })
     }
 }

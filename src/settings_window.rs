@@ -24,6 +24,7 @@ const FOLDER: i32 = 12;
 const BROWSE: i32 = 13;
 const FORMAT: i32 = 14;
 const STARTUP: i32 = 15;
+const FPS: i32 = 16;
 
 thread_local! {
     static WINDOW: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
@@ -66,7 +67,7 @@ pub fn open(owner: HWND, s: &Settings, folder: &str) -> Result<()> {
         let (dpi, screen) = (desktop::dpi_at(at), desktop::screen_at(at));
         let px = |v: i32| v * dpi / 96;
         let style = WS_CAPTION | WS_SYSMENU;
-        let mut r = RECT { left: 0, top: 0, right: px(460), bottom: px(256) };
+        let mut r = RECT { left: 0, top: 0, right: px(460), bottom: px(292) };
         AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi as u32)?;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let hwnd = CreateWindowExW(
@@ -118,12 +119,18 @@ pub fn open(owner: HWND, s: &Settings, folder: &str) -> Result<()> {
         add(STATIC, "Save captures in", 0, 0, 16, 92, 150, 20);
         add(EDIT, folder, tab | (ES_AUTOHSCROLL | ES_READONLY) as u32, FOLDER, 172, 89, 186, 24);
         add(BUTTON, "Browse", tab, BROWSE, 364, 88, 80, 26);
-        add(STATIC, "File format", 0, 0, 16, 128, 150, 20);
+        add(STATIC, "Picture format", 0, 0, 16, 128, 150, 20);
         let format = add(w!("COMBOBOX"), "", tab | CBS_DROPDOWNLIST as u32, FORMAT, 172, 125, 272, 120);
-        let startup = add(BUTTON, "Start with Windows", tab | BS_AUTOCHECKBOX as u32, STARTUP, 172, 160, 272, 24);
+        add(STATIC, "Video", 0, 0, 16, 164, 150, 20);
+        let fps = add(w!("COMBOBOX"), "", tab | CBS_DROPDOWNLIST as u32, FPS, 172, 161, 272, 120);
+        for text in [w!("30 frames per second"), w!("60 frames per second (larger files)")] {
+            SendMessageW(fps, CB_ADDSTRING, None, Some(LPARAM(text.0 as isize)));
+        }
+        SendMessageW(fps, CB_SETCURSEL, Some(WPARAM((s.fps == 60) as usize)), None);
+        let startup = add(BUTTON, "Start with Windows", tab | BS_AUTOCHECKBOX as u32, STARTUP, 172, 196, 272, 24);
         SendMessageW(startup, BM_SETCHECK, Some(WPARAM(startup::is_on() as usize)), None);
-        add(BUTTON, "Save", tab | BS_DEFPUSHBUTTON as u32, SAVE, 278, 212, 80, 28);
-        add(BUTTON, "Cancel", tab, CANCEL, 364, 212, 80, 28);
+        add(BUTTON, "Save", tab | BS_DEFPUSHBUTTON as u32, SAVE, 278, 248, 80, 28);
+        add(BUTTON, "Cancel", tab, CANCEL, 364, 248, 80, 28);
 
         for (control, hotkey) in [(select, s.select), (full, s.full_screen)] {
             SendMessageW(control, HKM_SETHOTKEY, Some(WPARAM(hotkey.0 as usize)), None);
@@ -179,6 +186,7 @@ fn save(hwnd: HWND) {
         full_screen: Hotkey(send(FULL_SCREEN, HKM_GETHOTKEY) as u16),
         folder: if is_default { String::new() } else { folder },
         format: if send(FORMAT, CB_GETCURSEL) == 1 { Format::Jpeg } else { Format::Png },
+        fps: if send(FPS, CB_GETCURSEL) == 1 { 60 } else { 30 },
     };
     unsafe {
         let start = send(STARTUP, BM_GETCHECK) == 1;

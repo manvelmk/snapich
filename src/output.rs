@@ -78,6 +78,23 @@ pub fn timestamp() -> String {
     )
 }
 
+/// Where unfinished recordings are kept, so that a crash does not lose them.
+pub fn work_dir() -> std::io::Result<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA").ok_or(ErrorKind::NotFound)?;
+    let dir = PathBuf::from(base).join("Snapich").join("recording");
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// A path for a new file that is not taken yet.
+pub fn free_path(dir: &Path, name: &str, extension: &str) -> PathBuf {
+    (1..)
+        .map(|n| if n == 1 { String::new() } else { format!(" ({n})") })
+        .map(|suffix| dir.join(format!("{name}{suffix}.{extension}")))
+        .find(|p| !p.exists())
+        .unwrap()
+}
+
 /// Saves under a name that is not taken yet; never overwrites.
 pub fn save(dir: &Path, name: &str, extension: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     for n in 1.. {

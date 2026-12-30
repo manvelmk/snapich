@@ -2,9 +2,11 @@
 //! at startup, does all of it and doubles as the selection screen, so showing that is quick.
 
 use crate::recorder::{Recorder, Target};
-use crate::overlay::{self, Picture, Timing};
+use crate::overlay::{self, Picked, Picture, Timing};
 use crate::settings::{Format, Hotkey, Settings, ALT, CTRL, SHIFT};
-use crate::{bench, recorder, capture, desktop, library, output, pixels, settings_window, startup};
+use crate::{
+    bench, capture, desktop, library, library_model, output, pixels, record_bar, recorder, settings_window, startup,
+};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
@@ -23,12 +25,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SAVE_FAILED: u32 = WM_APP + 2;
 const WM_SAVED: u32 = WM_APP + 3;
+const WM_RECORDED: u32 = WM_APP + 4;
+const WM_RECOVERED: u32 = WM_APP + 5;
 const HOTKEY_CAPTURE: i32 = 1;
 const HOTKEY_FULL_SCREEN: i32 = 2;
 const CMD_CAPTURE: usize = 1;
 const CMD_FULL_SCREEN: usize = 5;
 const CMD_SETTINGS: usize = 6;
 const CMD_LIBRARY: usize = 7;
+const CMD_RECORD: usize = 8;
 const CMD_FOLDER: usize = 2;
 const CMD_MEASURE: usize = 3;
 const CMD_QUIT: usize = 4;
@@ -37,7 +42,22 @@ thread_local! {
     static SETTINGS: RefCell<Settings> = RefCell::new(Settings::default());
     static TIMES: RefCell<Vec<Timing>> = const { RefCell::new(Vec::new()) };
     static SAVES: RefCell<Vec<JoinHandle<()>>> = const { RefCell::new(Vec::new()) };
+    static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+}
+
+struct Recording {
+    recorder: Recorder,
+    paused: bool,
+    stopping: bool,
+}
+
+/// What the recording bar shows.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Progress {
+    Recording(Duration),
+    Paused(Duration),
+    Saving,
 }
 
 pub fn main() {
@@ -127,6 +147,8 @@ fn run() -> Result<()> {
             Err(e) => notify(hwnd, &format!("{e} Choose another in Settings, or click the Snapich icon to capture.")),
         }
 
+        recover_recordings(hwnd);
+
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if settings_window::handles(&msg) || library::handles(&msg) {
@@ -135,10 +157,7 @@ fn run() -> Result<()> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        // Let any capture that is still being written finish.
-        for t in SAVES.take() {
-            let _ = t.join();
-        }
+        finish_work();
         Ok(())
     }
 }
@@ -157,6 +176,120 @@ fn stay_responsive() {
         let _ = SetProcessInformation(me, ProcessPowerThrottling, (&raw const state).cast(), size);
         let _ = SetPriorityClass(me, ABOVE_NORMAL_PRIORITY_CLASS);
     }
+}
+
+/// Ends a recording and lets everything that is still being written finish.
+fn finish_work() {
+    if let Some(r) = RECORDING.take() {
+        r.recorder.stop();
+        r.recorder.wait();
+    }
+    for t in SAVES.take() {
+        let _ = t.join();
+    }
+}
+
+/// Saves recordings that a crash or power cut interrupted.
+fn recover_recordings(hwnd: HWND) {
+    let Ok(dir) = output::work_dir() else { return };
+    let files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    if files.is_empty() {
+        return;
+    }
+    let (Ok(to), target) = (captures_dir(), hwnd.0 as isize) else { return };
+    std::thread::spawn(move || {
+        let mut saved = 0;
+        for file in files {
+            let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            saved += recorder::recover(&file, &output::free_path(&to, &name, "mp4")).is_ok() as usize;
+        }
+        if saved > 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(target as *mut _)), WM_RECOVERED, WPARAM(saved), LPARAM(0));
+            }
+        }
+    });
+}
+
+fn start_recording(hwnd: HWND, target: Target) {
+    let screen_or_window = match target {
+        Target::Area(r) => r,
+        Target::Window(h) => desktop::window_rect(HWND(h as *mut _)).unwrap_or(desktop::screen_at(desktop::cursor())),
+    };
+    let name = format!("Snapich {}", output::timestamp());
+    let (dir, work) = match (captures_dir(), output::work_dir()) {
+        (Ok(d), Ok(w)) => (d, w),
+        (Err(e), _) | (_, Err(e)) => return notify(hwnd, &format!("Could not start recording: {e}")),
+    };
+    let whole = matches!(target, Target::Area(r) if r == desktop::screen_at((r.left, r.top)));
+    let outline = matches!(target, Target::Area(_)) && !whole;
+    // Up before the recording starts, so that it is not in the first pictures on older Windows.
+    if let Err(e) = record_bar::open(screen_or_window, outline) {
+        return notify(hwnd, &format!("Could not start recording: {e}"));
+    }
+    let fps = SETTINGS.with_borrow(|s| s.fps);
+    let to = hwnd.0 as isize;
+    let recorder = Recorder::start(
+        target,
+        output::free_path(&work, &name, "mp4"),
+        output::free_path(&dir, &name, "mp4"),
+        fps,
+        move |result| {
+            let result = Box::into_raw(Box::new(result.map(|(path, _)| path)));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(to as *mut _)), WM_RECORDED, WPARAM(0), LPARAM(result as isize));
+            }
+        },
+    );
+    RECORDING.set(Some(Recording { recorder, paused: false, stopping: false }));
+}
+
+fn is_recording() -> bool {
+    RECORDING.with_borrow(|r| r.is_some())
+}
+
+pub fn progress() -> Progress {
+    RECORDING.with_borrow(|r| match r {
+        Some(r) if !r.stopping && r.paused => Progress::Paused(r.recorder.elapsed()),
+        Some(r) if !r.stopping => Progress::Recording(r.recorder.elapsed()),
+        _ => Progress::Saving,
+    })
+}
+
+pub fn pause_or_resume() {
+    RECORDING.with_borrow_mut(|r| {
+        if let Some(r) = r {
+            r.paused = !r.paused;
+            r.recorder.pause(r.paused);
+        }
+    });
+    record_bar::refresh();
+}
+
+pub fn stop_recording() {
+    RECORDING.with_borrow_mut(|r| {
+        if let Some(r) = r {
+            r.stopping = true;
+            r.recorder.stop();
+        }
+    });
+    record_bar::refresh();
+}
+
+fn recording_done(hwnd: HWND, result: std::result::Result<PathBuf, String>) {
+    if let Some(r) = RECORDING.take() {
+        r.recorder.wait();
+    }
+    record_bar::close();
+    match result {
+        Ok(path) => {
+            let file = library_model::file_drop(&[path.display().to_string()]);
+            let _ = output::copy(hwnd, &[(output::CF_HDROP, file)]);
+            notify(hwnd, "Recording saved. Click here to see it in the library.");
+        }
+        Err(e) => notify(hwnd, &format!("The recording stopped: {e}")),
+    }
+    library::changed();
 }
 
 /// Records without any windows of our own, and writes a report next to the video.
@@ -230,6 +363,8 @@ fn tray_menu(hwnd: HWND) {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, &label("Capture area or window", s.select));
         let _ = AppendMenuW(menu, MF_STRING, CMD_FULL_SCREEN, &label("Capture full screen", s.full_screen));
+        let record = if is_recording() { w!("Stop recording") } else { w!("Record video") };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_RECORD, record);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_LIBRARY, w!("Library"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_FOLDER, w!("Open captures folder"));
@@ -245,11 +380,14 @@ fn tray_menu(hwnd: HWND) {
     }
 }
 
-fn start_capture(hwnd: HWND) {
+fn start_capture(hwnd: HWND, video: bool) {
+    if is_recording() {
+        return stop_recording();
+    }
     if overlay::is_open() || settings_window::is_open() {
         return;
     }
-    match overlay::show(hwnd) {
+    match overlay::show(hwnd, video) {
         Ok(timing) => TIMES.with_borrow_mut(|t| t.push(timing)),
         Err(e) => notify(hwnd, &format!("Could not capture the screen: {e}")),
     }
@@ -263,7 +401,7 @@ fn capture_full_screen(hwnd: HWND) {
     let r = desktop::screen_at(desktop::cursor());
     match capture::gdi(r.left, r.top, r.width(), r.height()) {
         Ok(img) => {
-            if deliver(hwnd, Some(Picture::crop(&img, r.offset(-r.left, -r.top)))) {
+            if deliver(hwnd, Picture::crop(&img, r.offset(-r.left, -r.top))) {
                 notify(hwnd, "Full screen captured and copied."); // nothing else shows that it worked
             }
         }
@@ -271,10 +409,17 @@ fn capture_full_screen(hwnd: HWND) {
     }
 }
 
+fn picked(hwnd: HWND, choice: Option<Picked>) {
+    match choice {
+        Some(Picked::Picture(p)) => _ = deliver(hwnd, p),
+        Some(Picked::Video(target)) => start_recording(hwnd, target),
+        None => {}
+    }
+}
+
 /// Copies a picture to the clipboard and saves it in the background.
 /// Returns whether it was copied; a failure has then already been reported.
-fn deliver(hwnd: HWND, picture: Option<Picture>) -> bool {
-    let Some(Picture { rgb, w, h }) = picture else { return false };
+fn deliver(hwnd: HWND, Picture { rgb, w, h }: Picture) -> bool {
     let copied = output::copy(hwnd, &[(output::CF_DIB, pixels::dib_from_rgb(&rgb, w, h))]);
     if let Err(e) = &copied {
         notify(hwnd, &format!("Could not copy to the clipboard: {e}"));
@@ -417,7 +562,12 @@ fn command(hwnd: HWND, id: usize) {
     match id {
         CMD_CAPTURE => {
             let_menu_close();
-            start_capture(hwnd);
+            start_capture(hwnd, false);
+        }
+        CMD_RECORD if is_recording() => stop_recording(),
+        CMD_RECORD => {
+            let_menu_close();
+            start_capture(hwnd, true);
         }
         CMD_FULL_SCREEN => {
             let_menu_close();
@@ -452,9 +602,10 @@ fn command(hwnd: HWND, id: usize) {
                 Err(e) => notify(hwnd, &format!("Could not save the speed report: {e}")),
             }
         }
-        CMD_QUIT => unsafe {
-            let _ = DestroyWindow(hwnd);
-        },
+        CMD_QUIT => {
+            finish_work();
+            unsafe { _ = DestroyWindow(hwnd) };
+        }
         _ => {}
     }
 }
@@ -471,15 +622,17 @@ fn mouse(l: LPARAM) -> (i32, i32) {
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_HOTKEY => match wp.0 as i32 {
-            HOTKEY_CAPTURE => start_capture(hwnd),
+            HOTKEY_CAPTURE => start_capture(hwnd, false),
             HOTKEY_FULL_SCREEN => capture_full_screen(hwnd),
+            overlay::HOTKEY_VIDEO => overlay::toggle_video(hwnd),
             overlay::HOTKEY_CANCEL => overlay::hide(hwnd),
-            overlay::HOTKEY_SCREEN => _ = deliver(hwnd, overlay::pick_screen(hwnd)),
-            overlay::HOTKEY_ALL => _ = deliver(hwnd, overlay::pick_all(hwnd)),
+            overlay::HOTKEY_SCREEN => picked(hwnd, overlay::pick_screen(hwnd)),
+            overlay::HOTKEY_ALL => picked(hwnd, overlay::pick_all(hwnd)),
             _ => {}
         },
         WM_TRAY => match lp.0 as u32 {
-            WM_LBUTTONUP => start_capture(hwnd),
+            WM_LBUTTONUP => start_capture(hwnd, false),
+            NIN_BALLOONUSERCLICK => command(hwnd, CMD_LIBRARY),
             WM_RBUTTONUP => tray_menu(hwnd),
             _ => {}
         },
@@ -489,11 +642,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             notify(hwnd, &format!("The capture was not saved: {text}"));
         }
         WM_SAVED => library::changed(),
+        WM_RECORDED => recording_done(hwnd, *unsafe { Box::from_raw(lp.0 as *mut _) }),
+        WM_RECOVERED => {
+            library::changed();
+            notify(hwnd, "Snapich saved a recording that was interrupted. Click here to see it in the library.");
+        }
+        // Quitting, or being replaced by the installer: save first, and only then disappear.
+        WM_CLOSE => {
+            finish_work();
+            unsafe { _ = DestroyWindow(hwnd) };
+        }
+        WM_ENDSESSION if wp.0 != 0 => finish_work(),
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => overlay::paint(hwnd),
         WM_LBUTTONDOWN if overlay::is_open() => overlay::mouse_down(hwnd, mouse(lp)),
         WM_MOUSEMOVE if overlay::is_open() => overlay::mouse_move(hwnd, mouse(lp), shift_held()),
-        WM_LBUTTONUP if overlay::is_open() => _ = deliver(hwnd, overlay::mouse_up(hwnd, mouse(lp), shift_held())),
+        WM_LBUTTONUP if overlay::is_open() => picked(hwnd, overlay::mouse_up(hwnd, mouse(lp), shift_held())),
         WM_RBUTTONUP => overlay::hide(hwnd),
         // Switching to another program cancels, so the frozen picture can never trap anyone.
         WM_ACTIVATE if wp.0 & 0xffff == 0 => overlay::hide(hwnd),

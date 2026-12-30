@@ -4,6 +4,8 @@
 use crate::capture::{self, Bitmap};
 use crate::desktop::{self, Window};
 use crate::pixels::{self, Rect};
+use crate::record_bar::RED;
+use crate::recorder::Target as Recording;
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 use windows::core::{w, Result};
@@ -16,8 +18,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const HOTKEY_CANCEL: i32 = 10;
 pub const HOTKEY_SCREEN: i32 = 11;
 pub const HOTKEY_ALL: i32 = 12;
+pub const HOTKEY_VIDEO: i32 = 13;
+pub const BACKGROUND: COLORREF = COLORREF(0x0020_2020);
+const BLUE: COLORREF = COLORREF(0x00ff_9c2d);
 
-const HINT: &str = "Drag: area     Click: window     Shift+drag: part of a window     Enter: this screen     Ctrl+A: all screens     Esc: cancel";
+const PHOTO_HINT: &str = "Drag: area     Click: window     Shift+drag: part of a window     Enter: this screen     Ctrl+A: all screens     V: record video     Esc: cancel";
+const VIDEO_HINT: &str = "RECORD VIDEO     Drag: area     Click: window     Shift+drag: part of a window     Enter: this screen     V: screenshot     Esc: cancel";
 
 struct Frozen {
     image: Bitmap,
@@ -25,8 +31,9 @@ struct Frozen {
     /// Desktop position of the picture's top left corner.
     origin: (i32, i32),
     windows: Vec<Window>,
-    hint: Rect,
-    hint_dpi: i32,
+    /// The screen the mouse was on, where the hint goes.
+    screen: Rect,
+    dpi: i32,
 }
 
 /// What a click would capture.
@@ -46,6 +53,8 @@ struct Drag {
 thread_local! {
     static FROZEN: RefCell<Option<Frozen>> = const { RefCell::new(None) };
     static HOVER: Cell<Option<Target>> = const { Cell::new(None) };
+    /// Whether the choice will be recorded rather than captured as a picture.
+    static VIDEO: Cell<bool> = const { Cell::new(false) };
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
 }
 
@@ -54,6 +63,12 @@ pub struct Picture {
     pub rgb: Vec<u8>,
     pub w: i32,
     pub h: i32,
+}
+
+/// What the user chose on the selection screen.
+pub enum Picked {
+    Picture(Picture),
+    Video(Recording),
 }
 
 impl Picture {
@@ -79,7 +94,7 @@ impl Timing {
 }
 
 /// Freezes the desktop, shows it for selection, and returns once it is on screen.
-pub fn show(hwnd: HWND) -> Result<Timing> {
+pub fn show(hwnd: HWND, video: bool) -> Result<Timing> {
     let mut last = Instant::now();
     let mut lap = || {
         let now = Instant::now();
@@ -98,12 +113,8 @@ pub fn show(hwnd: HWND) -> Result<Timing> {
     let windows = desktop::windows(hwnd);
     let at = desktop::cursor();
     let screen = desktop::screen_at(at).offset(-x, -y);
-    let hint_dpi = desktop::dpi_at(at);
-    let (hw, hh) = (text_width(HINT, hint_dpi).min(screen.width()), 30 * hint_dpi / 96);
-    let left = (screen.left + screen.right - hw) / 2;
-    let bottom = screen.bottom - 72 * hint_dpi / 96;
-    let hint = Rect { left, top: bottom - hh, right: left + hw, bottom };
-    FROZEN.set(Some(Frozen { image, dimmed, origin: (x, y), windows, hint, hint_dpi }));
+    FROZEN.set(Some(Frozen { image, dimmed, origin: (x, y), windows, screen, dpi: desktop::dpi_at(at) }));
+    VIDEO.set(video);
     DRAG.set(None);
     HOVER.set(target_at((at.0 - x, at.1 - y)));
     let find = lap();
@@ -124,10 +135,11 @@ pub fn show(hwnd: HWND) -> Result<Timing> {
     Ok(Timing { capture, dim, find, paint, display: lap() })
 }
 
-const KEYS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 3] = [
+const KEYS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 4] = [
     (HOTKEY_CANCEL, HOT_KEY_MODIFIERS(0), VK_ESCAPE),
     (HOTKEY_SCREEN, HOT_KEY_MODIFIERS(0), VK_RETURN),
     (HOTKEY_ALL, MOD_CONTROL, VK_A),
+    (HOTKEY_VIDEO, HOT_KEY_MODIFIERS(0), VK_V),
 ];
 
 /// Closes the selection screen. Does nothing if it is not open.
@@ -152,6 +164,27 @@ fn close(hwnd: HWND) -> Option<Frozen> {
 
 pub fn is_open() -> bool {
     FROZEN.with_borrow(|f| f.is_some())
+}
+
+fn hint() -> &'static str {
+    if VIDEO.get() { VIDEO_HINT } else { PHOTO_HINT }
+}
+
+fn hint_rect(f: &Frozen) -> Rect {
+    // Wide enough for either text, so that it does not jump when switching.
+    let text = text_width(PHOTO_HINT, f.dpi).max(text_width(VIDEO_HINT, f.dpi));
+    let (w, h) = (text.min(f.screen.width()), 30 * f.dpi / 96);
+    let left = (f.screen.left + f.screen.right - w) / 2;
+    let bottom = f.screen.bottom - 72 * f.dpi / 96;
+    Rect { left, top: bottom - h, right: left + w, bottom }
+}
+
+/// Switches between taking a picture and recording.
+pub fn toggle_video(hwnd: HWND) {
+    VIDEO.set(!VIDEO.get());
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
 }
 
 fn target_at(p: (i32, i32)) -> Option<Target> {
@@ -203,8 +236,10 @@ pub fn mouse_move(hwnd: HWND, p: (i32, i32), shift: bool) {
     match DRAG.get() {
         Some(d) => {
             // With Shift, the drag cannot leave the window it started in.
-            let limit = shift.then(|| target_at(d.from)).flatten();
-            let to = limit.map_or(p, |t| t.rect.nearest(p));
+            let window = shift.then(|| target_at(d.from)).flatten().map(|t| t.rect);
+            // A recording covers one screen at most.
+            let screen = if VIDEO.get() { screen_around(d.from) } else { None };
+            let to = [window, screen].into_iter().flatten().fold(p, |p, r| r.nearest(p));
             DRAG.set(Some(Drag { to, ..d }));
         }
         None => HOVER.set(target_at(p)),
@@ -217,7 +252,7 @@ pub fn mouse_move(hwnd: HWND, p: (i32, i32), shift: bool) {
         invalidate(hwnd, r, &text);
     }
     if was_dragging != dragged().is_some() {
-        let hint = FROZEN.with_borrow(|f| f.as_ref().map(|f| f.hint));
+        let hint = FROZEN.with_borrow(|f| f.as_ref().map(hint_rect));
         if let Some(hint) = hint {
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), Some(&to_win(hint)), false);
@@ -226,38 +261,62 @@ pub fn mouse_move(hwnd: HWND, p: (i32, i32), shift: bool) {
     }
 }
 
-pub fn mouse_up(hwnd: HWND, p: (i32, i32), shift: bool) -> Option<Picture> {
+pub fn mouse_up(hwnd: HWND, p: (i32, i32), shift: bool) -> Option<Picked> {
     DRAG.get()?;
     mouse_move(hwnd, p, shift);
     if let Some(r) = dragged() {
-        return close(hwnd).map(|f| Picture::crop(&f.image, r));
+        return close(hwnd).map(|f| f.pick(r));
     }
     let target = target_at(DRAG.get()?.from);
     let f = close(hwnd)?;
     let target = target?;
     if let Some(i) = target.window {
         let window = f.windows[i];
+        if VIDEO.get() {
+            return Some(Picked::Video(Recording::Window(window.hwnd.0 as isize)));
+        }
         if desktop::is_covered(&window, &f.windows, desktop::whole_desktop()) {
             if let Some((img, part)) = desktop::draw_window(&window) {
-                return Some(Picture::crop(&img, part));
+                return Some(Picked::Picture(Picture::crop(&img, part)));
             }
         }
     }
-    Some(Picture::crop(&f.image, target.rect))
+    Some(f.pick(target.rect))
 }
 
 /// Captures the screen the mouse is on.
-pub fn pick_screen(hwnd: HWND) -> Option<Picture> {
+pub fn pick_screen(hwnd: HWND) -> Option<Picked> {
     let f = close(hwnd)?;
     let screen = desktop::screen_at(desktop::cursor()).offset(-f.origin.0, -f.origin.1);
     let r = screen.intersect(&Rect { left: 0, top: 0, right: f.image.w, bottom: f.image.h });
-    (!r.is_empty()).then(|| Picture::crop(&f.image, r))
+    (!r.is_empty()).then(|| f.pick(r))
 }
 
-pub fn pick_all(hwnd: HWND) -> Option<Picture> {
+pub fn pick_all(hwnd: HWND) -> Option<Picked> {
+    if VIDEO.get() {
+        return pick_screen(hwnd); // a recording covers one screen at most
+    }
     let f = close(hwnd)?;
     let r = Rect { left: 0, top: 0, right: f.image.w, bottom: f.image.h };
-    Some(Picture::crop(&f.image, r))
+    Some(f.pick(r))
+}
+
+impl Frozen {
+    fn pick(&self, r: Rect) -> Picked {
+        if VIDEO.get() {
+            Picked::Video(Recording::Area(r.offset(self.origin.0, self.origin.1)))
+        } else {
+            Picked::Picture(Picture::crop(&self.image, r))
+        }
+    }
+}
+
+/// The screen a point is on.
+fn screen_around(p: (i32, i32)) -> Option<Rect> {
+    FROZEN.with_borrow(|f| {
+        let (x, y) = f.as_ref()?.origin;
+        Some(desktop::screen_at((p.0 + x, p.1 + y)).offset(-x, -y))
+    })
 }
 
 fn to_win(r: Rect) -> RECT {
@@ -321,22 +380,22 @@ fn draw(dc: HDC, f: &Frozen, d: Rect) {
             copy(d, &f.dimmed);
         }
         if let Some((r, text)) = &highlight {
-            let blue = CreateSolidBrush(COLORREF(0x00ff_9c2d));
+            let brush = CreateSolidBrush(if VIDEO.get() { RED } else { BLUE });
             if dragged().is_some() {
                 // Just outside, so every selected pixel stays visible.
-                FrameRect(dc, &grow(*r, 1), blue);
+                FrameRect(dc, &grow(*r, 1), brush);
             } else {
                 // Just inside, since windows often fill the screen.
                 for i in 0..3 {
-                    FrameRect(dc, &grow(*r, -i), blue);
+                    FrameRect(dc, &grow(*r, -i), brush);
                 }
             }
-            let _ = DeleteObject(blue.into());
+            let _ = DeleteObject(brush.into());
             let (label, dpi) = label_rect(f, *r, text);
-            draw_text(dc, label, dpi, text);
+            draw_text(dc, label, dpi, text, Some(BACKGROUND));
         }
         if dragged().is_none() {
-            draw_text(dc, f.hint, f.hint_dpi, HINT);
+            draw_text(dc, hint_rect(f), f.dpi, hint(), Some(if VIDEO.get() { RED } else { BACKGROUND }));
         }
     }
 }
@@ -355,7 +414,7 @@ fn font(dpi: i32) -> HFONT {
 }
 
 /// Width of a text box for `text`, including its margins.
-fn text_width(text: &str, dpi: i32) -> i32 {
+pub fn text_width(text: &str, dpi: i32) -> i32 {
     unsafe {
         let dc = CreateCompatibleDC(None);
         let font = font(dpi);
@@ -370,13 +429,16 @@ fn text_width(text: &str, dpi: i32) -> i32 {
     }
 }
 
-fn draw_text(dc: HDC, r: Rect, dpi: i32, text: &str) {
+/// Draws centred white text, on a box of the given colour if there is one.
+pub fn draw_text(dc: HDC, r: Rect, dpi: i32, text: &str, background: Option<COLORREF>) {
     unsafe {
         let mut text: Vec<u16> = text.encode_utf16().collect();
         let mut r = to_win(r);
-        let black = CreateSolidBrush(COLORREF(0x0020_2020));
-        FillRect(dc, &r, black);
-        let _ = DeleteObject(black.into());
+        if let Some(color) = background {
+            let brush = CreateSolidBrush(color);
+            FillRect(dc, &r, brush);
+            let _ = DeleteObject(brush.into());
+        }
         let font = font(dpi);
         let old = SelectObject(dc, font.into());
         SetBkMode(dc, TRANSPARENT);
