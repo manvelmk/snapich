@@ -370,7 +370,7 @@ fn play() {
 
 fn pause() {
     with(|e| {
-        if let Some(p) = &e.player {
+        if let Some(p) = e.player.as_ref().filter(|_| e.playing) {
             p.pause();
         }
         e.playing = false;

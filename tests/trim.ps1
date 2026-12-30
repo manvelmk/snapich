@@ -38,17 +38,21 @@ function T([double]$t) { ((X $t) - $o.X - 14) / $wide * 12 }
 function Shade($x, $y) { $b = New-Object Drawing.Bitmap 1, 1; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen($x, $y, 0, 0, $b.Size); $c = $b.GetPixel(0, 0); $g.Dispose(); $b.Dispose(); $c.G }
 function Light([int]$second) { [math]::Round((20 + 18 * $second - 16) * 255 / 219) }
 function Video { Shade ($o.X + $r.Right / 2) ($o.Y + 250) }
-function Shows([string]$what, [int]$second) { $v = Video; "  ${what}: $v, wanted $(Light $second)"; if ([math]::Abs($v - (Light $second)) -gt 8) { $script:failed += "$what shows $v" } }
+# Waits for the right picture, and says how long that took.
+function Shows([string]$what, [int]$second) {
+  $w = [Diagnostics.Stopwatch]::StartNew()
+  do { $v = Video; $good = [math]::Abs($v - (Light $second)) -le 8; if (-not $good) { Start-Sleep -Milliseconds 10 } } until ($good -or $w.ElapsedMilliseconds -gt 4000)
+  "  ${what}: $v, wanted $(Light $second), after $($w.ElapsedMilliseconds) ms"; if (-not $good) { $script:failed += "$what shows $v" }
+}
 Shows 'first picture' 0
 $s = Shade (X 10.5) $strip; "  timeline at 10.5 s: $s, wanted $(Light 10)"; if ([math]::Abs($s - (Light 10)) -gt 12) { $failed += 'no pictures on the timeline' }
-Click (X 6.5) $strip; Start-Sleep 1; Shows 'at 6.5 s' 6
-Click (X 2.5) $strip; Start-Sleep 1; Shows 'back at 2.5 s' 2
+foreach ($s in 6, 1, 11, 4, 9, 3, 8, 5, 7, 2) { Move-To (X ($s + 0.5)) $strip; Button 2; Button 4; Shows "at $s.5 s" $s }
 $w = [Diagnostics.Stopwatch]::StartNew(); Press 0x20; Start-Sleep -Milliseconds 1300; $v = Video; Press 0x20
 "  after playing for 2 s from 2.5 s: $v"; if ($v -lt (Light 3) - 8 -or $v -gt (Light 5) + 8) { $failed += 'it does not play' }
 
 # Two cuts and Delete take out what is between them. Then the end is dragged from 12 to 10.3 s.
 Click (X 3.3) $strip; Press 0x53; Click (X 8.2) $strip; Press 0x53; Press 0x2E
-Move-To ((X 12) - 4) $strip; Button 2; Move-To (X 11) $strip; Move-To ((X 10.3) - 4) $strip; Start-Sleep 1; Shows 'while dragging the end' 10; Button 4
+Move-To ((X 12) - 4) $strip; Button 2; Move-To (X 11) $strip; Move-To ((X 10.3) - 4) $strip; Shows 'while dragging the end' 10; Button 4
 Click (X 2.5) $strip; Press 0x20; Start-Sleep -Milliseconds 700; $v = Video; "  playing over the gap: $v"; if ($v -lt (Light 8) - 8) { $failed += 'the gap was played' }
 Start-Sleep 3; $a = Video; "  at the end: $a"; if ([math]::Abs($a - (Light 10)) -gt 8) { $failed += 'it did not stop at the end' }
 $result = "$shots\Colors #1 50% edited.mp4"
