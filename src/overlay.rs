@@ -51,6 +51,8 @@ struct Target {
 struct Drag {
     from: (i32, i32),
     to: (i32, i32),
+    /// The window that the area has to stay in, as an index into `Frozen::windows`.
+    window: Option<usize>,
 }
 
 thread_local! {
@@ -70,10 +72,10 @@ pub struct Picture {
     pub h: i32,
 }
 
-/// What the user chose on the selection screen.
+/// What the user chose on the selection screen, and the window it is of, if any.
 pub enum Picked {
-    Picture(Picture),
-    Video(Recording),
+    Picture(Picture, Option<HWND>),
+    Video(Recording, Option<HWND>),
 }
 
 impl Picture {
@@ -236,7 +238,7 @@ pub fn mouse_down(hwnd: HWND, p: (i32, i32)) {
     unsafe {
         SetCapture(hwnd);
     }
-    DRAG.set(Some(Drag { from: p, to: p }));
+    DRAG.set(Some(Drag { from: p, to: p, window: None }));
 }
 
 pub fn mouse_move(hwnd: HWND, p: (i32, i32), shift: bool) {
@@ -245,11 +247,11 @@ pub fn mouse_move(hwnd: HWND, p: (i32, i32), shift: bool) {
     match DRAG.get() {
         Some(d) => {
             // With Shift, the drag cannot leave the window it started in.
-            let window = shift.then(|| target_at(d.from)).flatten().map(|t| t.rect);
+            let within = shift.then(|| target_at(d.from)).flatten();
             // A recording covers one screen at most.
             let screen = if VIDEO.get() { screen_around(d.from) } else { None };
-            let to = [window, screen].into_iter().flatten().fold(p, |p, r| r.nearest(p));
-            DRAG.set(Some(Drag { to, ..d }));
+            let to = [within.map(|t| t.rect), screen].into_iter().flatten().fold(p, |p, r| r.nearest(p));
+            DRAG.set(Some(Drag { to, window: within.and_then(|t| t.window), ..d }));
         }
         None => HOVER.set(target_at(p)),
     }
@@ -274,7 +276,8 @@ pub fn mouse_up(hwnd: HWND, p: (i32, i32), shift: bool) -> Option<Picked> {
     DRAG.get()?;
     mouse_move(hwnd, p, shift);
     if let Some(r) = dragged() {
-        return close(hwnd).map(|f| f.pick(r));
+        let window = DRAG.get()?.window;
+        return close(hwnd).map(|f| f.pick(r, window));
     }
     let target = target_at(DRAG.get()?.from);
     let f = close(hwnd)?;
@@ -282,15 +285,15 @@ pub fn mouse_up(hwnd: HWND, p: (i32, i32), shift: bool) -> Option<Picked> {
     if let Some(i) = target.window {
         let window = f.windows[i];
         if VIDEO.get() {
-            return Some(Picked::Video(Recording::Window(window.hwnd.0 as isize)));
+            return Some(Picked::Video(Recording::Window(window.hwnd.0 as isize), Some(window.hwnd)));
         }
         if desktop::is_covered(&window, &f.windows, desktop::whole_desktop()) {
             if let Some((img, part)) = desktop::draw_window(&window) {
-                return Some(Picked::Picture(Picture::crop(&img, part)));
+                return Some(Picked::Picture(Picture::crop(&img, part), Some(window.hwnd)));
             }
         }
     }
-    Some(f.pick(target.rect))
+    Some(f.pick(target.rect, target.window))
 }
 
 /// Captures the screen the mouse is on.
@@ -298,7 +301,7 @@ pub fn pick_screen(hwnd: HWND) -> Option<Picked> {
     let f = close(hwnd)?;
     let screen = desktop::screen_at(desktop::cursor()).offset(-f.origin.0, -f.origin.1);
     let r = screen.intersect(&Rect { left: 0, top: 0, right: f.image.w, bottom: f.image.h });
-    (!r.is_empty()).then(|| f.pick(r))
+    (!r.is_empty()).then(|| f.pick(r, None))
 }
 
 pub fn pick_all(hwnd: HWND) -> Option<Picked> {
@@ -307,15 +310,16 @@ pub fn pick_all(hwnd: HWND) -> Option<Picked> {
     }
     let f = close(hwnd)?;
     let r = Rect { left: 0, top: 0, right: f.image.w, bottom: f.image.h };
-    Some(f.pick(r))
+    Some(f.pick(r, None))
 }
 
 impl Frozen {
-    fn pick(&self, r: Rect) -> Picked {
+    fn pick(&self, r: Rect, window: Option<usize>) -> Picked {
+        let window = window.map(|i| self.windows[i].hwnd);
         if VIDEO.get() {
-            Picked::Video(Recording::Area(r.offset(self.origin.0, self.origin.1)))
+            Picked::Video(Recording::Area(r.offset(self.origin.0, self.origin.1)), window)
         } else {
-            Picked::Picture(Picture::crop(&self.image, r))
+            Picked::Picture(Picture::crop(&self.image, r), window)
         }
     }
 }

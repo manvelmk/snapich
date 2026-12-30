@@ -136,6 +136,7 @@ pub fn open(owner: HWND, s: &Settings, folder: &str) -> Result<()> {
         }
         let startup = add(BUTTON, "Start with Windows", tab | BS_AUTOCHECKBOX as u32, STARTUP, 172, 252, 272, 24);
         SendMessageW(startup, BM_SETCHECK, Some(WPARAM(startup::is_on() as usize)), None);
+        add(STATIC, concat!("Snapich ", env!("CARGO_PKG_VERSION")), 0, 0, 16, 310, 250, 20);
         add(BUTTON, "Save", tab | BS_DEFPUSHBUTTON as u32, SAVE, 278, 304, 80, 28);
         add(BUTTON, "Cancel", tab, CANCEL, 364, 304, 80, 28);
 

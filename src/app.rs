@@ -161,7 +161,7 @@ fn run() -> Result<()> {
         match register_hotkeys(hwnd, &settings) {
             Ok(()) if args.iter().any(|a| a == startup::ARGUMENT) => {}
             Ok(()) => notify(hwnd, &format!("{} is ready. Press {} to capture.", env!("CARGO_PKG_VERSION"), hotkey_name(settings.select))),
-            Err(e) => notify(hwnd, &format!("{e} Choose another in Settings, or click the Snapich icon to capture.")),
+            Err(e) => notify(hwnd, &format!("{e} Choose another in Settings, or right click the Snapich icon to capture.")),
         }
 
         recover_recordings(hwnd);
@@ -229,12 +229,17 @@ fn recover_recordings(hwnd: HWND) {
     });
 }
 
-fn start_recording(hwnd: HWND, target: Target) {
+/// The name for a new capture, without its extension.
+fn new_name(window: Option<HWND>) -> String {
+    library_model::capture_name(&window.map(desktop::title).unwrap_or_default(), &output::timestamp())
+}
+
+fn start_recording(hwnd: HWND, target: Target, window: Option<HWND>) {
     let screen_or_window = match target {
         Target::Area(r) => r,
         Target::Window(h) => desktop::window_rect(HWND(h as *mut _)).unwrap_or(desktop::screen_at(desktop::cursor())),
     };
-    let name = format!("Snapich {}", output::timestamp());
+    let name = new_name(window);
     let (dir, work) = match (captures_dir(), output::work_dir()) {
         (Ok(d), Ok(w)) => (d, w),
         (Err(e), _) | (_, Err(e)) => return notify(hwnd, &format!("Could not start recording: {e}")),
@@ -401,12 +406,12 @@ fn add_tray_icon(hwnd: HWND) {
         let mut d = tray_data(hwnd);
         d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         d.uCallbackMessage = WM_TRAY;
-let instance = GetModuleHandleW(None).unwrap_or_default();
+        let instance = GetModuleHandleW(None).unwrap_or_default();
         let (cx, cy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
         d.hIcon = LoadImageW(Some(instance.into()), PCWSTR(1 as *const u16), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
             .map(|h| HICON(h.0))
             .unwrap_or_default();
-        copy_text(&mut d.szTip, concat!("Snapich ", env!("CARGO_PKG_VERSION"), ": click to capture"));
+        copy_text(&mut d.szTip, concat!("Snapich ", env!("CARGO_PKG_VERSION"), ": click for the library"));
         let _ = Shell_NotifyIconW(NIM_ADD, &d);
         let _ = DestroyIcon(d.hIcon); // the shell keeps its own copy
     }
@@ -470,26 +475,26 @@ fn capture_full_screen(hwnd: HWND) {
     notice::close();
     let r = desktop::screen_at(desktop::cursor());
     match capture::gdi(r.left, r.top, r.width(), r.height()) {
-        Ok(img) => deliver(hwnd, Picture::crop(&img, r.offset(-r.left, -r.top)), false),
+        Ok(img) => deliver(hwnd, Picture::crop(&img, r.offset(-r.left, -r.top)), None, false),
         Err(e) => notify(hwnd, &format!("Could not capture the screen: {e}")),
     }
 }
 
 fn picked(hwnd: HWND, choice: Option<Picked>) {
     match choice {
-        Some(Picked::Picture(p)) => deliver(hwnd, p, overlay::wants_edit()),
-        Some(Picked::Video(target)) => start_recording(hwnd, target),
+        Some(Picked::Picture(p, window)) => deliver(hwnd, p, window, overlay::wants_edit()),
+        Some(Picked::Video(target, window)) => start_recording(hwnd, target, window),
         None => {}
     }
 }
 
 /// Copies a picture to the clipboard and saves it in the background, which ends in `WM_SAVED`.
-fn deliver(hwnd: HWND, Picture { rgb, w, h }: Picture, edit: bool) {
+fn deliver(hwnd: HWND, Picture { rgb, w, h }: Picture, window: Option<HWND>, edit: bool) {
     let copied = output::copy(hwnd, &[(output::CF_DIB, pixels::dib_from_rgb(&rgb, w, h))]);
     if let Err(e) = &copied {
         notify(hwnd, &format!("Could not copy to the clipboard: {e}"));
     }
-    let name = format!("Snapich {}", output::timestamp());
+    let name = new_name(window);
     let settings = SETTINGS.with_borrow(|s| s.clone());
     let (target, copied) = (hwnd.0 as isize, copied.is_ok());
     let save = std::thread::spawn(move || {
@@ -537,7 +542,7 @@ pub fn hotkey_name(h: Hotkey) -> String {
 pub fn how_to_capture() -> String {
     let h = SETTINGS.with_borrow(|s| s.select);
     if h.is_none() {
-        "No captures yet. Click the Snapich icon near the clock to take one.".into()
+        "No captures yet. Right click the Snapich icon near the clock to take one.".into()
     } else {
         format!("No captures yet. Press {} to take one.", hotkey_name(h))
     }
@@ -693,7 +698,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             _ => {}
         },
         WM_TRAY => match lp.0 as u32 {
-            WM_LBUTTONUP => start_capture(hwnd, false),
+            WM_LBUTTONUP if is_recording() => stop_recording(),
+            WM_LBUTTONUP => command(hwnd, CMD_LIBRARY),
             NIN_BALLOONUSERCLICK => command(hwnd, CMD_LIBRARY),
             WM_RBUTTONUP => tray_menu(hwnd),
             _ => {}
@@ -721,7 +727,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         // Quitting, or being replaced by the installer: save first, and only then disappear.
         WM_CLOSE => {
             finish_work();
-            unsafe { _ = DestroyWindow(hwnd) };
+            unsafe {
+                let _ = EndMenu(); // an open tray menu would keep the program alive
+                let _ = DestroyWindow(hwnd);
+            }
         }
         WM_ENDSESSION if wp.0 != 0 => finish_work(),
         WM_ERASEBKGND => return LRESULT(1),

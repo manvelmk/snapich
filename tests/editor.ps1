@@ -10,7 +10,7 @@ $failed = @()
 # A window that is red on the left and blue on the right.
 $scene = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', @'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-$f = New-Object Windows.Forms.Form -Property @{ Text='Halves'; TopMost=$true; StartPosition='Manual'; Left=60; Top=60; Width=660; Height=460; BackColor='Blue' }
+$f = New-Object Windows.Forms.Form -Property @{ Text='Halves: red / blue'; TopMost=$true; StartPosition='Manual'; Left=60; Top=60; Width=660; Height=460; BackColor='Blue' }
 $f.Controls.Add((New-Object Windows.Forms.Panel -Property @{ BackColor='Red'; Left=0; Top=0; Width=300; Height=460 }))
 [Windows.Forms.Application]::Run($f)
 '@
@@ -18,7 +18,7 @@ Start-Sleep 5
 
 function Editor { $h = [U]::FindWindowW('SnapichEditor', [NullString]::Value); if ($h -eq [IntPtr]::Zero) { return $null }; $h }
 function Wait-Editor { foreach ($i in 1..40) { if (Editor) { Start-Sleep -Milliseconds 500; return }; Start-Sleep -Milliseconds 250 }; $script:failed += 'the editor did not open' }
-function Tell([uint32]$message, [int]$wp) { [void][U]::PostMessageW([U]::FindWindowW([NullString]::Value, 'Snapich'), $message, [IntPtr]$wp, [IntPtr]::Zero) }
+function Tell([uint32]$message, [int]$wp, [int]$lp = 0) { [void][U]::PostMessageW([U]::FindWindowW([NullString]::Value, 'Snapich'), $message, [IntPtr]$wp, [IntPtr]$lp) }
 # Finds where a point of the image is on the screen. The panels are 124, 208 and 88 pixels.
 function At($x, $y) {
   $o = New-Object P; $r = New-Object R; $h = Editor
@@ -60,8 +60,23 @@ if ($r) {
   Press $capture; Press 0x0D; if (Wait-Notice) { Move-To 20 20; Start-Sleep 7; if (Notice) { $failed += 'the notification did not go away' } }
 }
 
+$o = New-Object P; [void][U]::ClientToScreen([U]::FindWindowW([NullString]::Value, 'Halves: red / blue'), [ref]$o)
+'--- captures named after the window'
+function Named([string]$what, [string]$start) {
+  Start-Sleep 1; $n = (Get-ChildItem $shots -Filter *.png | Sort-Object LastWriteTime | Select-Object -Last 1).Name; "  ${what}: $n"
+  if ($n -notmatch "^$start \d{4}-\d\d-\d\d \d\d-\d\d-\d\d( \(\d+\))?\.png$") { $script:failed += "$what is named $n" }
+}
+Press $capture; Click ($o.X + 100) ($o.Y + 100); Named 'window' 'Halves red blue'
+Press $capture; [U]::keybd_event(0x10, 0, 0, [UIntPtr]::Zero)
+Move-To ($o.X + 50) ($o.Y + 50); Button 2; Move-To ($o.X + 150) ($o.Y + 150); Move-To ($o.X + 250) ($o.Y + 200); Button 4
+[U]::keybd_event(0x10, 0, 2, [UIntPtr]::Zero); Named 'part of the window' 'Halves red blue'
+Press $capture; Move-To ($o.X + 50) ($o.Y + 50); Button 2; Move-To ($o.X + 150) ($o.Y + 150); Move-To ($o.X + 250) ($o.Y + 200); Button 4; Named 'area' 'Snapich'
+
+'--- click on the tray icon'
+Tell 0x8001 0 0x202; Start-Sleep 2; $l = [U]::FindWindowW([NullString]::Value, 'Snapich library')
+if ($l -eq [IntPtr]::Zero) { $failed += 'the library did not open' } else { '  the library opened'; [void][U]::PostMessageW($l, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1 }
+
 '--- capture into the editor'
-$o = New-Object P; [void][U]::ClientToScreen([U]::FindWindowW([NullString]::Value, 'Halves'), [ref]$o)
 Press $capture; Press 0x45
 Move-To ($o.X + 50) ($o.Y + 50); Button 2; Move-To ($o.X + 300) ($o.Y + 200); Move-To ($o.X + 550) ($o.Y + 350); Button 4
 Wait-Editor; $scene.Kill()

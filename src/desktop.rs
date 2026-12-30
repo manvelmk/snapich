@@ -94,6 +94,17 @@ pub fn window_rect(hwnd: HWND) -> Option<Rect> {
     visible_rect(hwnd)
 }
 
+/// The title of a window, or of the window it belongs to if it has none, as menus do.
+pub fn title(hwnd: HWND) -> String {
+    let read = |h: HWND| {
+        let mut text = [0u16; 512];
+        let len = unsafe { GetWindowTextW(h, &mut text) } as usize;
+        String::from_utf16_lossy(&text[..len])
+    };
+    let own = read(hwnd);
+    if own.trim().is_empty() { read(unsafe { GetAncestor(hwnd, GA_ROOTOWNER) }) } else { own }
+}
+
 fn visible_rect(hwnd: HWND) -> Option<Rect> {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {

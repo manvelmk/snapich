@@ -43,6 +43,37 @@ pub fn check_name(typed: &str) -> Result<String, String> {
     Ok(name.into())
 }
 
+/// A file name that starts with the title of a window, or with the program's name if there is no title.
+pub fn capture_name(title: &str, time: &str) -> String {
+    const LONGEST: usize = 60;
+    // Browsers put invisible characters in their titles, which would make files hard to find.
+    let invisible = |c| matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fffd}');
+    let forbidden = |c: char| c.is_control() || "\\/:*?\"<>|".contains(c);
+    let title: String =
+        title.chars().filter(|&c| !invisible(c)).map(|c| if forbidden(c) { ' ' } else { c }).collect();
+    let mut name = String::new();
+    for word in title.split_whitespace() {
+        let room = LONGEST.saturating_sub(name.chars().count() + 1);
+        if word.chars().count() > room {
+            if name.is_empty() {
+                name = word.chars().take(LONGEST).collect();
+            }
+            break;
+        }
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        name.push_str(word);
+    }
+    // What is left of a separator after shortening, as in "Report -".
+    let name = name.trim_matches([' ', '-', '.', '|', '\u{2013}', '\u{2014}']);
+    let named = format!("{name} {time}");
+    match check_name(&named) {
+        Ok(_) if !name.is_empty() => named,
+        _ => format!("Snapich {time}"), // no title, or a name that Windows reserves
+    }
+}
+
 /// Builds the clipboard block that lets files be pasted into folders and mail (CF_HDROP).
 pub fn file_drop(paths: &[String]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -159,6 +190,25 @@ mod tests {
         }
         assert!(check_name("COM10").is_ok() && check_name("Comet").is_ok());
         assert!(check_name(&"x".repeat(201)).is_err());
+    }
+
+    #[test]
+    fn captures_are_named_after_windows() {
+        let name = |title: &str| capture_name(title, "T");
+        assert_eq!(name("Inbox (3) - Mail"), "Inbox (3) - Mail T");
+        assert_eq!(name("a/b: \"c\"\t<d>|e?*"), "a b c d e T");
+        assert_eq!(name("News - Microsoft\u{200b} Edge"), "News - Microsoft Edge T");
+        for empty in ["", "  ", "???", " - ", "\u{200e}"] {
+            assert_eq!(name(empty), "Snapich T");
+        }
+        let long = "A very long page title that goes on and on for some time - and on - Browser";
+        assert_eq!(name(long), "A very long page title that goes on and on for some time T");
+        assert_eq!(name(&"é".repeat(300)), format!("{} T", "é".repeat(60)));
+        for title in [long, "CON", "nul.txt", "C:\\Users\\me\\notes.txt - Editor", "..."] {
+            let name = capture_name(title, "2026-12-30 05-11-12");
+            assert_eq!(check_name(&name).unwrap(), name);
+        }
+        assert_eq!(name("nul.txt"), "Snapich T");
     }
 
     #[test]

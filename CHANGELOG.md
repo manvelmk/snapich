@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 (not released yet)
+
+- A click on the tray icon opens the library. While recording, it still stops the recording.
+- Captures and recordings of a window are named after that window.
+- Settings show the version.
+- The installer can also close Snapich while its tray menu is open.
+
 ## 0.2.0
 
 - Record an area, a window or a screen to MP4.

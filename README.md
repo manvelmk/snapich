@@ -5,7 +5,7 @@ about 1 MB and uses no processor time while it waits.
 
 Built for Windows 11. It is written to work on Windows 10 too, but has not been tested there yet.
 
-Press `Ctrl+Alt+S` or click the tray icon. The screen freezes, and then:
+Press `Ctrl+Alt+S`, or right click the tray icon and choose Capture area or window. The screen freezes, and then:
 
 | To capture | Do this |
 |---|---|
@@ -42,8 +42,8 @@ to keep them; your pictures stay as they are.
 
 ## Library and settings
 
-Captures are copied to the clipboard and saved in `Pictures\Snapich`. Right click the tray icon
-for the library and settings.
+Captures are copied to the clipboard and saved in `Pictures\Snapich`. A capture of a window, or of a part
+of it, is named after the window. Click the tray icon for the library, or right click it for the settings.
 
 - **Library:** thumbnails of every capture, with search, edit, copy, rename and delete (to the Recycle Bin). Videos open in your usual player.
 - **Settings:** hotkeys, including one for full screen, the folder, PNG or JPEG, 30 or 60 frames per second and sound for video, and starting with Windows.
