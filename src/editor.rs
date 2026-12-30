@@ -24,6 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const FONTS: i32 = 200;
 const TYPING: i32 = 201;
+/// Sent to ourselves after a choice in the list of fonts.
+const WM_FONT: u32 = WM_APP;
 
 /// Sizes of the panels at 100% scaling.
 const TOP: i32 = 88;
@@ -1677,6 +1679,13 @@ fn choose_font() {
         with(|e| e.restyle(|l| l.font = name.clone()));
         place_typing();
         update();
+    }
+    focus();
+}
+
+/// Lets the keyboard work on the image or the text again.
+fn focus() {
+    unsafe {
         let _ = SetFocus(child(TYPING).or(window()));
     }
 }
@@ -1794,7 +1803,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             SetCursor(LoadCursorW(None, cursor.unwrap_or(IDC_ARROW)).ok());
             return LRESULT(1);
         },
-        WM_CTLCOLOREDIT => {
+        WM_CTLCOLOREDIT if Some(HWND(lp.0 as *mut _)) == child(TYPING) => {
             // Typing looks like the result, on a colour on which it can be read.
             let color = with(|e| e.style().map_or(0, |l| l.color)).unwrap_or(0);
             let back = paint::contrast(color);
@@ -1810,9 +1819,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 place_typing();
                 repaint();
             }
-            (FONTS, CBN_SELENDOK) => choose_font(),
+            // The list is still busy closing, so go on when it is done.
+            (FONTS, CBN_SELENDOK | CBN_SELENDCANCEL) => unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_FONT, wp, lp);
+            },
             _ => {}
         },
+        WM_FONT if (wp.0 >> 16) as u32 == CBN_SELENDOK => choose_font(),
+        WM_FONT => focus(),
         WM_CLOSE => _ = close(),
         WM_DESTROY => {
             if let Some(e) = ED.take() {

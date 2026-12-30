@@ -24,13 +24,28 @@ Recordings have the computer's sound. The microphone starts off: press `M` befor
 the switches on the bar at any time. Snapich remembers both.
 If the computer or Snapich stops suddenly, the recording is saved at the next start.
 
+## Editing
+
+Press `E` before you capture to open the picture in the editor. You can also double click a picture in
+the library, or choose Edit last capture in the tray menu.
+
+- Crop, rotate and flip.
+- Add text, arrows, lines, boxes, ellipses, drawings, highlights, blur and numbers.
+- Each of these is a layer. Click it to move, resize, recolor, hide or delete it, also after saving.
+
+Saving writes an ordinary picture, so what you blurred or cropped is not in the file you share. The original
+and the layers are kept next to it, in the folder `Editable originals`. Delete that folder if you do not want
+to keep them; your pictures stay as they are.
+
+## Library and settings
+
 Captures are copied to the clipboard and saved in `Pictures\Snapich`. Right click the tray icon
 for the library and settings.
 
-- **Library:** thumbnails of every capture, with search, copy, rename and delete (to the Recycle Bin).
+- **Library:** thumbnails of every capture, with search, edit, copy, rename and delete (to the Recycle Bin). Videos open in your usual player.
 - **Settings:** hotkeys, including one for full screen, the folder, PNG or JPEG, 30 or 60 frames per second and sound for video, and starting with Windows.
 
-Playback in the library and a webcam picture are planned.
+A webcam picture in recordings is planned.
 
 ## Privacy
 

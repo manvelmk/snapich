@@ -6,6 +6,9 @@
 - Records the computer's sound and the microphone, each with its own switch.
 - Pause and stop from a small bar that is not in the recording.
 - A recording survives a crash or power cut.
+- Edit images: crop, rotate, flip, text, arrows, lines, boxes, ellipses, pen, highlight, blur and numbers.
+  Everything you add stays a layer that you can change later, also after saving.
+- Videos have a thumbnail and show their length in the library.
 
 ## 0.1.0
 
