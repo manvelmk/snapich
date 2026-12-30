@@ -631,6 +631,9 @@ fn delete(chosen: &[Entry]) {
             return;
         }
     }
+    if !chosen.iter().all(|e| video_editor::release(&e.path)) {
+        return;
+    }
     let at = list(LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize).max(0) as usize;
     let mut from: Vec<u16> = Vec::new();
     for e in chosen {
@@ -665,7 +668,7 @@ fn rename(index: usize, typed: &str) {
         Ok(name) => name,
         Err(e) => return warn(&e),
     };
-    if name == entry.name {
+    if name == entry.name || !video_editor::release(&entry.path) {
         return;
     }
     let extension = entry.path.extension().unwrap_or_default().to_string_lossy();

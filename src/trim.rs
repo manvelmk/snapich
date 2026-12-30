@@ -131,7 +131,7 @@ fn soften(sound: &mut [i16], at: i64, first: i64, last: i64) {
 pub type Small = (Vec<u32>, i32, i32);
 
 /// Finds `count` small pictures, spread over the video. Stops when `show` returns false.
-pub fn strip(path: &Path, length: i64, count: i64, room: (i32, i32), show: impl Fn(i64, Small) -> bool) -> Result<()> {
+pub fn strip(path: &Path, length: i64, count: i64, room: (i32, i32), show: impl Fn(u32, i64, Small) -> bool) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -152,7 +152,7 @@ pub fn strip(path: &Path, length: i64, count: i64, room: (i32, i32), show: impl 
             continue;
         }
         let (w, h) = (reader.size.0 as usize, reader.size.1 as usize);
-        if !show(time, pixels::shrink_nv12(&picture, w, h, room)) {
+        if !show(reader.fps, time, pixels::shrink_nv12(&picture, w, h, room)) {
             break;
         }
     }

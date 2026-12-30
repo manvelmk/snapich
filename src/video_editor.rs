@@ -79,6 +79,8 @@ struct Editor {
     dpi: i32,
     font: HFONT,
     path: PathBuf,
+    /// The time from one picture to the next.
+    step: i64,
     /// The width and height of the video, once known.
     size: Option<(i32, i32)>,
     player: Option<Player>,
@@ -185,6 +187,7 @@ fn create(path: &Path) -> Result<()> {
             dpi,
             font: HFONT::default(),
             path: path.into(),
+            step: SECOND / 30,
             size: None,
             player: None,
             playing: false,
@@ -214,9 +217,9 @@ fn create(path: &Path) -> Result<()> {
         let (target, path) = (hwnd.0 as isize, path.to_path_buf());
         let room = (240 * dpi / 96, STRIP * dpi / 96);
         std::thread::spawn(move || {
-            let show = |time: i64, picture: Small| {
+            let show = |fps: u32, time: i64, picture: Small| {
                 let data = Box::into_raw(Box::new((time, picture)));
-                let sent = PostMessageW(Some(HWND(target as *mut _)), WM_PICTURE, WPARAM(0), LPARAM(data as isize));
+                let sent = PostMessageW(Some(HWND(target as *mut _)), WM_PICTURE, WPARAM(fps as usize), LPARAM(data as isize));
                 if sent.is_err() {
                     drop(Box::from_raw(data)); // the window is gone
                 }
@@ -226,6 +229,12 @@ fn create(path: &Path) -> Result<()> {
         });
         Ok(())
     }
+}
+
+/// Closes the editor if it shows this video, which can't be renamed or deleted while it is open.
+/// False if it stays open.
+pub fn release(path: &Path) -> bool {
+    with(|e| e.path == path) != Some(true) || close()
 }
 
 fn no_player(why: &str) {
@@ -557,7 +566,7 @@ impl Editor {
     fn go_to(&mut self, t: i64) {
         self.at = t.clamp(0, self.cuts.length);
         // There is no picture at the very end.
-        let shown = self.at.min(self.cuts.length - SECOND / 30).max(0);
+        let shown = self.at.min(self.cuts.length - self.step).max(0);
         if let Some(p) = &mut self.player {
             p.seek(shown);
         }
@@ -859,7 +868,7 @@ fn mouse_move(p: (i32, i32)) {
                 let t = e.time_at(p.0 - off);
                 let t = e.cuts.move_edge(i, edge, t);
                 // Shows the first or last picture that is kept.
-                e.go_to(if edge == Edge::Start { t } else { t - SECOND / 60 });
+                e.go_to(if edge == Edge::Start { t } else { t - e.step / 2 });
             }
             None => {
                 let hover = e.buttons().into_iter().find(|b| b.at.contains(p)).map(|b| b.action);
@@ -939,9 +948,10 @@ pub fn handles(msg: &MSG) -> bool {
         return false;
     }
     let (ctrl, shift) = (held(VK_CONTROL), held(VK_SHIFT));
+    // One means one picture.
     let step = |by: i64| {
         pause();
-        if let Some(t) = with(|e| e.at + by) {
+        if let Some(t) = with(|e| e.at + if by.abs() == 1 { by * e.step } else { by }) {
             go_to(t);
             with(|e| e.show_line());
         }
@@ -958,8 +968,8 @@ pub fn handles(msg: &MSG) -> bool {
         VK_DELETE | VK_BACK => act(Action::Remove),
         VK_I => act(Action::StartHere),
         VK_O => act(Action::EndHere),
-        VK_LEFT => step(if shift { -SECOND } else { -SECOND / 30 }),
-        VK_RIGHT => step(if shift { SECOND } else { SECOND / 30 }),
+        VK_LEFT => step(if shift { -SECOND } else { -1 }),
+        VK_RIGHT => step(if shift { SECOND } else { 1 }),
         VK_HOME => step(i64::MIN / 4),
         VK_END => step(i64::MAX / 4),
         _ => return false,
@@ -1018,7 +1028,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let (time, (pixels, w, h)) = *unsafe { Box::from_raw(lp.0 as *mut (i64, Small)) };
             if let Ok(mut b) = Bitmap::new(w, h) {
                 b.pixels_mut().copy_from_slice(&pixels);
-                with(|e| e.strip.push((time, b)));
+                with(|e| {
+                    e.step = SECOND / wp.0.max(1) as i64;
+                    e.strip.push((time, b));
+                });
                 repaint();
             }
         }
