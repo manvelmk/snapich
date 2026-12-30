@@ -11,9 +11,11 @@ use windows::Win32::System::Memory::*;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
-const CF_DIB: u32 = 8;
+pub const CF_DIB: u32 = 8;
+pub const CF_HDROP: u32 = 15;
 
-pub fn copy_dib(owner: HWND, dib: &[u8]) -> windows::core::Result<()> {
+/// Replaces the clipboard's contents with these blocks, each a format and its bytes.
+pub fn copy(owner: HWND, blocks: &[(u32, Vec<u8>)]) -> windows::core::Result<()> {
     unsafe {
         // Another program may hold the clipboard for a moment.
         let mut tries = 0;
@@ -24,25 +26,29 @@ pub fn copy_dib(owner: HWND, dib: &[u8]) -> windows::core::Result<()> {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let result = (|| {
-            let mem = GlobalAlloc(GMEM_MOVEABLE, dib.len())?;
-            let p = GlobalLock(mem);
-            if p.is_null() {
-                let e = windows::core::Error::from_thread();
-                let _ = GlobalFree(Some(mem));
-                return Err(e);
-            }
-            std::ptr::copy_nonoverlapping(dib.as_ptr(), p.cast(), dib.len());
-            let _ = GlobalUnlock(mem);
-            let set = EmptyClipboard()
-                .and_then(|_| SetClipboardData(CF_DIB, Some(HANDLE(mem.0))).map(|_| ()));
-            if set.is_err() {
-                let _ = GlobalFree(Some(mem)); // Windows only owns it on success
-            }
-            set
-        })();
+        let result = EmptyClipboard().and_then(|_| blocks.iter().try_for_each(|(f, b)| put(*f, b)));
         let _ = CloseClipboard();
         result
+    }
+}
+
+/// Adds one block to the clipboard, which must be open.
+unsafe fn put(format: u32, bytes: &[u8]) -> windows::core::Result<()> {
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let p = GlobalLock(mem);
+        if p.is_null() {
+            let e = windows::core::Error::from_thread();
+            let _ = GlobalFree(Some(mem));
+            return Err(e);
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.cast(), bytes.len());
+        let _ = GlobalUnlock(mem);
+        let set = SetClipboardData(format, Some(HANDLE(mem.0))).map(|_| ());
+        if set.is_err() {
+            let _ = GlobalFree(Some(mem)); // Windows only owns it on success
+        }
+        set
     }
 }
 

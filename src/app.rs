@@ -3,12 +3,12 @@
 
 use crate::overlay::{self, Picture, Timing};
 use crate::settings::{Format, Hotkey, Settings, ALT, CTRL, SHIFT};
-use crate::{bench, capture, desktop, output, pixels, settings_window};
+use crate::{bench, capture, desktop, library, output, pixels, settings_window, startup};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::Duration;
-use windows::core::{w, Result, BOOL, HSTRING};
+use windows::core::{w, Result, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -21,11 +21,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SAVE_FAILED: u32 = WM_APP + 2;
+const WM_SAVED: u32 = WM_APP + 3;
 const HOTKEY_CAPTURE: i32 = 1;
 const HOTKEY_FULL_SCREEN: i32 = 2;
 const CMD_CAPTURE: usize = 1;
 const CMD_FULL_SCREEN: usize = 5;
 const CMD_SETTINGS: usize = 6;
+const CMD_LIBRARY: usize = 7;
 const CMD_FOLDER: usize = 2;
 const CMD_MEASURE: usize = 3;
 const CMD_QUIT: usize = 4;
@@ -105,13 +107,14 @@ fn run() -> Result<()> {
         let settings = SETTINGS.with_borrow(|s| s.clone());
         add_tray_icon(hwnd);
         match register_hotkeys(hwnd, &settings) {
+            Ok(()) if args.iter().any(|a| a == startup::ARGUMENT) => {}
             Ok(()) => notify(hwnd, &format!("Ready. Press {} to capture.", hotkey_name(settings.select))),
             Err(e) => notify(hwnd, &format!("{e} Choose another in Settings, or click the Snapich icon to capture.")),
         }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            if settings_window::handles(&msg) {
+            if settings_window::handles(&msg) || library::handles(&msg) {
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -158,24 +161,15 @@ fn copy_text(dst: &mut [u16], text: &str) {
 }
 
 fn add_tray_icon(hwnd: HWND) {
-    // A 32x32 frame with a dot in the middle, drawn here to avoid shipping an icon file for now.
-    let mut px = [0u32; 32 * 32];
-    for y in 0..32i32 {
-        for x in 0..32i32 {
-            let edge = x.min(31 - x).min(y.min(31 - y));
-            let corner = !(11..21).contains(&x) && !(11..21).contains(&y);
-            let (dx, dy) = (2 * x - 31, 2 * y - 31);
-            if ((2..6).contains(&edge) && corner) || dx * dx + dy * dy < 160 {
-                px[(y * 32 + x) as usize] = 0xff2d_9cff;
-            }
-        }
-    }
-    let mask = [0u8; 32 * 4];
     unsafe {
         let mut d = tray_data(hwnd);
         d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         d.uCallbackMessage = WM_TRAY;
-        d.hIcon = CreateIcon(None, 32, 32, 1, 32, mask.as_ptr(), px.as_ptr().cast()).unwrap_or_default();
+let instance = GetModuleHandleW(None).unwrap_or_default();
+        let (cx, cy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        d.hIcon = LoadImageW(Some(instance.into()), PCWSTR(1 as *const u16), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
         copy_text(&mut d.szTip, "Snapich: click to capture");
         let _ = Shell_NotifyIconW(NIM_ADD, &d);
         let _ = DestroyIcon(d.hIcon); // the shell keeps its own copy
@@ -203,6 +197,7 @@ fn tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, &label("Capture area or window", s.select));
         let _ = AppendMenuW(menu, MF_STRING, CMD_FULL_SCREEN, &label("Capture full screen", s.full_screen));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_LIBRARY, w!("Library"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_FOLDER, w!("Open captures folder"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Settings"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_MEASURE, w!("Measure speed"));
@@ -246,7 +241,7 @@ fn capture_full_screen(hwnd: HWND) {
 /// Returns whether it was copied; a failure has then already been reported.
 fn deliver(hwnd: HWND, picture: Option<Picture>) -> bool {
     let Some(Picture { rgb, w, h }) = picture else { return false };
-    let copied = output::copy_dib(hwnd, &pixels::dib_from_rgb(&rgb, w, h));
+    let copied = output::copy(hwnd, &[(output::CF_DIB, pixels::dib_from_rgb(&rgb, w, h))]);
     if let Err(e) = &copied {
         notify(hwnd, &format!("Could not copy to the clipboard: {e}"));
     }
@@ -263,11 +258,12 @@ fn deliver(hwnd: HWND, picture: Option<Picture>) -> bool {
         .and_then(|(bytes, format)| {
             output::save(&output::captures_dir(&settings.folder)?, &name, format.extension(), &bytes)
         });
-        if let Err(e) = result {
-            let text = Box::into_raw(Box::new(e.to_string()));
-            unsafe {
-                let _ = PostMessageW(Some(HWND(target as *mut _)), WM_SAVE_FAILED, WPARAM(0), LPARAM(text as isize));
-            }
+        let (msg, lp) = match result {
+            Ok(_) => (WM_SAVED, 0),
+            Err(e) => (WM_SAVE_FAILED, Box::into_raw(Box::new(e.to_string())) as isize),
+        };
+        unsafe {
+            let _ = PostMessageW(Some(HWND(target as *mut _)), msg, WPARAM(0), LPARAM(lp));
         }
     });
     SAVES.with_borrow_mut(|s| {
@@ -289,6 +285,16 @@ pub fn hotkey_name(h: Hotkey) -> String {
         let len = GetKeyNameTextW(scan << 16 | extended << 24, &mut buf);
         String::from_utf16_lossy(&buf[..len.max(0) as usize])
     })
+}
+
+/// Shown in the library while it is empty.
+pub fn how_to_capture() -> String {
+    let h = SETTINGS.with_borrow(|s| s.select);
+    if h.is_none() {
+        "No captures yet. Click the Snapich icon near the clock to take one.".into()
+    } else {
+        format!("No captures yet. Press {} to take one.", hotkey_name(h))
+    }
 }
 
 fn unregister_hotkeys(hwnd: HWND) {
@@ -342,6 +348,7 @@ pub fn change_settings(hwnd: HWND, new: Settings) -> std::result::Result<(), Str
         return Err(e);
     }
     SETTINGS.set(new);
+    library::changed(); // the folder may be a different one
     Ok(())
 }
 
@@ -353,7 +360,7 @@ pub fn settings_closed(hwnd: HWND) {
     }
 }
 
-fn captures_dir() -> std::io::Result<PathBuf> {
+pub fn captures_dir() -> std::io::Result<PathBuf> {
     output::captures_dir(&SETTINGS.with_borrow(|s| s.folder.clone()))
 }
 
@@ -365,7 +372,8 @@ fn let_menu_close() {
     std::thread::sleep(Duration::from_millis(200));
 }
 
-fn open(path: &std::path::Path) {
+/// Opens a file or folder with its usual program.
+pub fn open_path(path: &std::path::Path) {
     unsafe {
         ShellExecuteW(None, w!("open"), &HSTRING::from(path), None, None, SW_SHOWNORMAL);
     }
@@ -390,8 +398,13 @@ fn command(hwnd: HWND, id: usize) {
                 notify(hwnd, &format!("Could not open the settings: {e}"));
             }
         }
+        CMD_LIBRARY => {
+            if let Err(e) = library::open() {
+                notify(hwnd, &format!("Could not open the library: {e}"));
+            }
+        }
         CMD_FOLDER => match captures_dir() {
-            Ok(dir) => open(&dir),
+            Ok(dir) => open_path(&dir),
             Err(e) => notify(hwnd, &format!("Could not open the captures folder: {e}")),
         },
         CMD_MEASURE => {
@@ -401,7 +414,7 @@ fn command(hwnd: HWND, id: usize) {
                 std::fs::write(&path, report).map(|_| path)
             });
             match saved {
-                Ok(path) => open(&path),
+                Ok(path) => open_path(&path),
                 Err(e) => notify(hwnd, &format!("Could not save the speed report: {e}")),
             }
         }
@@ -441,6 +454,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let text = unsafe { Box::from_raw(lp.0 as *mut String) };
             notify(hwnd, &format!("The capture was not saved: {text}"));
         }
+        WM_SAVED => library::changed(),
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => overlay::paint(hwnd),
         WM_LBUTTONDOWN if overlay::is_open() => overlay::mouse_down(hwnd, mouse(lp)),

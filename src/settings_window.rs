@@ -2,7 +2,7 @@
 
 use crate::app;
 use crate::settings::{Format, Hotkey, Settings};
-use crate::desktop;
+use crate::{desktop, startup};
 use std::cell::Cell;
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -23,6 +23,7 @@ const FULL_SCREEN: i32 = 11;
 const FOLDER: i32 = 12;
 const BROWSE: i32 = 13;
 const FORMAT: i32 = 14;
+const STARTUP: i32 = 15;
 
 thread_local! {
     static WINDOW: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
@@ -65,7 +66,7 @@ pub fn open(owner: HWND, s: &Settings, folder: &str) -> Result<()> {
         let (dpi, screen) = (desktop::dpi_at(at), desktop::screen_at(at));
         let px = |v: i32| v * dpi / 96;
         let style = WS_CAPTION | WS_SYSMENU;
-        let mut r = RECT { left: 0, top: 0, right: px(460), bottom: px(226) };
+        let mut r = RECT { left: 0, top: 0, right: px(460), bottom: px(256) };
         AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi as u32)?;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let hwnd = CreateWindowExW(
@@ -119,8 +120,10 @@ pub fn open(owner: HWND, s: &Settings, folder: &str) -> Result<()> {
         add(BUTTON, "Browse", tab, BROWSE, 364, 88, 80, 26);
         add(STATIC, "File format", 0, 0, 16, 128, 150, 20);
         let format = add(w!("COMBOBOX"), "", tab | CBS_DROPDOWNLIST as u32, FORMAT, 172, 125, 272, 120);
-        add(BUTTON, "Save", tab | BS_DEFPUSHBUTTON as u32, SAVE, 278, 182, 80, 28);
-        add(BUTTON, "Cancel", tab, CANCEL, 364, 182, 80, 28);
+        let startup = add(BUTTON, "Start with Windows", tab | BS_AUTOCHECKBOX as u32, STARTUP, 172, 160, 272, 24);
+        SendMessageW(startup, BM_SETCHECK, Some(WPARAM(startup::is_on() as usize)), None);
+        add(BUTTON, "Save", tab | BS_DEFPUSHBUTTON as u32, SAVE, 278, 212, 80, 28);
+        add(BUTTON, "Cancel", tab, CANCEL, 364, 212, 80, 28);
 
         for (control, hotkey) in [(select, s.select), (full, s.full_screen)] {
             SendMessageW(control, HKM_SETHOTKEY, Some(WPARAM(hotkey.0 as usize)), None);
@@ -178,7 +181,14 @@ fn save(hwnd: HWND) {
         format: if send(FORMAT, CB_GETCURSEL) == 1 { Format::Jpeg } else { Format::Png },
     };
     unsafe {
-        match app::change_settings(OWNER.get(), new) {
+        let start = send(STARTUP, BM_GETCHECK) == 1;
+        let result = app::change_settings(OWNER.get(), new).and_then(|_| {
+            if start == startup::is_on() {
+                return Ok(());
+            }
+            startup::set(start).map_err(|e| format!("Could not change starting with Windows: {}", e.message()))
+        });
+        match result {
             Ok(()) => _ = DestroyWindow(hwnd),
             Err(e) => _ = MessageBoxW(Some(hwnd), &HSTRING::from(e), w!("Snapich"), MB_ICONWARNING),
         }

@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod library_model;
 mod pixels;
 mod settings;
 
@@ -13,11 +14,17 @@ mod capture;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod images;
+#[cfg(windows)]
+mod library;
+#[cfg(windows)]
 mod output;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
 mod settings_window;
+#[cfg(windows)]
+mod startup;
 
 #[cfg(windows)]
 fn main() {

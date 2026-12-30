@@ -1,6 +1,7 @@
 # Snapich
 
-Fast, lightweight screen capture for Windows 10 and 11, written in Rust. Early beta.
+Fast, lightweight screen capture for Windows 10 and 11, written in Rust. The whole program is
+under 1 MB and uses no processor time while it waits.
 
 Press `Ctrl+Alt+S` or click the tray icon. The screen freezes, and then:
 
@@ -14,8 +15,23 @@ Press `Ctrl+Alt+S` or click the tray icon. The screen freezes, and then:
 | Nothing | Press Esc or right click |
 
 Captures are copied to the clipboard and saved in `Pictures\Snapich`. Right click the tray icon
-for settings: hotkeys (including one for full screen), folder, and PNG or JPEG.
+for the library and settings.
+
+- **Library:** thumbnails of every capture, with search, copy, rename and delete (to the Recycle Bin).
+- **Settings:** hotkeys, including one for full screen, the folder, PNG or JPEG, and starting with Windows.
+
+Video, audio and webcam recording are planned.
+
+## Privacy
+
+Snapich never connects to the internet. Captures stay in your folder as ordinary image files.
+
+## Building
 
 Build on Windows with `cargo build --release`, or from Linux with
 `cargo build --release --target x86_64-pc-windows-gnu` and MinGW installed.
-Run the tests with `cargo test`.
+Run the tests with `cargo test`. `installer/package.sh` makes the installer and the portable zip.
+
+## License
+
+MIT. `THIRD-PARTY.txt` lists the components it is built with.
