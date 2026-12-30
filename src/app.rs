@@ -1,16 +1,17 @@
-//! The tray icon, the hotkey and the frozen selection screen. All of it is one hidden window
-//! that is created at startup, so showing the selection screen only costs a capture and a paint.
+//! The tray icon, the hotkeys and what happens to a finished capture. One hidden window, created
+//! at startup, does all of it and doubles as the selection screen, so showing that is quick.
 
-use crate::capture::{self, Bitmap};
-use crate::pixels::{self, Rect};
-use crate::{bench, output};
+use crate::overlay::{self, Picture, Timing};
+use crate::settings::{Format, Hotkey, Settings, ALT, CTRL, SHIFT};
+use crate::{bench, capture, desktop, output, pixels, settings_window};
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::Duration;
 use windows::core::{w, Result, BOOL, HSTRING};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
-use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
@@ -21,21 +22,16 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SAVE_FAILED: u32 = WM_APP + 2;
 const HOTKEY_CAPTURE: i32 = 1;
-const HOTKEY_CANCEL: i32 = 2;
+const HOTKEY_FULL_SCREEN: i32 = 2;
 const CMD_CAPTURE: usize = 1;
+const CMD_FULL_SCREEN: usize = 5;
+const CMD_SETTINGS: usize = 6;
 const CMD_FOLDER: usize = 2;
 const CMD_MEASURE: usize = 3;
 const CMD_QUIT: usize = 4;
 
-struct Frozen {
-    image: Bitmap,
-    dimmed: Bitmap,
-}
-
 thread_local! {
-    static FROZEN: RefCell<Option<Frozen>> = const { RefCell::new(None) };
-    /// Where the drag started and where it is now, in image coordinates.
-    static DRAG: Cell<Option<((i32, i32), (i32, i32))>> = const { Cell::new(None) };
+    static SETTINGS: RefCell<Settings> = RefCell::new(Settings::default());
     static TIMES: RefCell<Vec<Timing>> = const { RefCell::new(Vec::new()) };
     static SAVES: RefCell<Vec<JoinHandle<()>>> = const { RefCell::new(Vec::new()) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
@@ -47,7 +43,7 @@ pub fn main() {
     }
 }
 
-fn message(text: &str, icon: MESSAGEBOX_STYLE) {
+pub fn message(text: &str, icon: MESSAGEBOX_STYLE) {
     unsafe {
         MessageBoxW(None, &HSTRING::from(text), w!("Snapich"), icon);
     }
@@ -55,6 +51,7 @@ fn message(text: &str, icon: MESSAGEBOX_STYLE) {
 
 fn run() -> Result<()> {
     unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // for the folder picker
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         stay_responsive();
         let _mutex = CreateMutexW(None, false, w!("Local\\SnapichSingleInstance"))?;
@@ -102,15 +99,22 @@ fn run() -> Result<()> {
             return Ok(());
         }
 
+        if let Some(text) = settings_file().and_then(|f| std::fs::read_to_string(f).ok()) {
+            SETTINGS.set(Settings::parse(&text));
+        }
+        let settings = SETTINGS.with_borrow(|s| s.clone());
         add_tray_icon(hwnd);
-        if RegisterHotKey(Some(hwnd), HOTKEY_CAPTURE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_S.0 as u32).is_err() {
-            notify(hwnd, "Another program already uses Ctrl+Alt+S. Click the Snapich icon to capture instead.");
-        } else {
-            notify(hwnd, "Ready. Press Ctrl+Alt+S to capture an area.");
+        match register_hotkeys(hwnd, &settings) {
+            Ok(()) => notify(hwnd, &format!("Ready. Press {} to capture.", hotkey_name(settings.select))),
+            Err(e) => notify(hwnd, &format!("{e} Choose another in Settings, or click the Snapich icon to capture.")),
         }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            if settings_window::handles(&msg) {
+                continue;
+            }
+            let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
         // Let any capture that is still being written finish.
@@ -172,7 +176,7 @@ fn add_tray_icon(hwnd: HWND) {
         d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         d.uCallbackMessage = WM_TRAY;
         d.hIcon = CreateIcon(None, 32, 32, 1, 32, mask.as_ptr(), px.as_ptr().cast()).unwrap_or_default();
-        copy_text(&mut d.szTip, "Snapich: click or press Ctrl+Alt+S to capture");
+        copy_text(&mut d.szTip, "Snapich: click to capture");
         let _ = Shell_NotifyIconW(NIM_ADD, &d);
         let _ = DestroyIcon(d.hIcon); // the shell keeps its own copy
     }
@@ -189,10 +193,18 @@ fn notify(hwnd: HWND, text: &str) {
 }
 
 fn tray_menu(hwnd: HWND) {
+    let s = SETTINGS.with_borrow(|s| s.clone());
+    let label = |text: &str, h: Hotkey| {
+        let key = if h.is_none() { String::new() } else { format!("\t{}", hotkey_name(h)) };
+        HSTRING::from(format!("{text}{key}"))
+    };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, w!("Capture area\tCtrl+Alt+S"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, &label("Capture area or window", s.select));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_FULL_SCREEN, &label("Capture full screen", s.full_screen));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_FOLDER, w!("Open captures folder"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Settings"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_MEASURE, w!("Measure speed"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));
@@ -204,106 +216,53 @@ fn tray_menu(hwnd: HWND) {
     }
 }
 
-/// Milliseconds spent on each part of showing the selection screen.
-#[derive(Clone, Copy)]
-pub struct Timing {
-    pub capture: f64,
-    pub dim: f64,
-    pub paint: f64,
-    pub display: f64,
-}
-
-impl Timing {
-    pub fn total(&self) -> f64 {
-        self.capture + self.dim + self.paint + self.display
-    }
-}
-
-/// Freezes the desktop, shows it for selection, and returns once it is on screen.
-pub fn show_overlay(hwnd: HWND) -> Result<Timing> {
-    let mut last = Instant::now();
-    let mut lap = || {
-        let now = Instant::now();
-        let ms = (now - last).as_secs_f64() * 1000.0;
-        last = now;
-        ms
-    };
-    let (x, y, w, h) = capture::virtual_screen();
-    let image = capture::gdi(x, y, w, h)?;
-    let capture = lap();
-    let mut dimmed = Bitmap::new(w, h)?;
-    pixels::dim(image.pixels(), dimmed.pixels_mut());
-    let dim = lap();
-    FROZEN.set(Some(Frozen { image, dimmed }));
-    DRAG.set(None);
-    let paint;
-    unsafe {
-        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
-        let _ = InvalidateRect(Some(hwnd), None, false);
-        let _ = UpdateWindow(hwnd); // paints now rather than when idle
-        paint = lap();
-        let _ = SetForegroundWindow(hwnd);
-        // Windows may refuse to give us keyboard focus, and Esc has to work regardless.
-        let _ = RegisterHotKey(Some(hwnd), HOTKEY_CANCEL, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
-        let _ = DwmFlush(); // returns once the desktop has been redrawn
-    }
-    Ok(Timing { capture, dim, paint, display: lap() })
-}
-
-pub fn hide_overlay(hwnd: HWND) -> Option<Bitmap> {
-    // Taken first, so the WM_ACTIVATE caused by hiding finds nothing left to cancel.
-    let frozen = FROZEN.take();
-    DRAG.set(None);
-    unsafe {
-        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_CANCEL);
-        let _ = ReleaseCapture();
-        let _ = ShowWindow(hwnd, SW_HIDE);
-    }
-    frozen.map(|f| f.image)
-}
-
-fn overlay_visible() -> bool {
-    FROZEN.with_borrow(|f| f.is_some())
-}
-
 fn start_capture(hwnd: HWND) {
-    if overlay_visible() {
+    if overlay::is_open() || settings_window::is_open() {
         return;
     }
-    match show_overlay(hwnd) {
+    match overlay::show(hwnd) {
         Ok(timing) => TIMES.with_borrow_mut(|t| t.push(timing)),
         Err(e) => notify(hwnd, &format!("Could not capture the screen: {e}")),
     }
 }
 
-fn selection() -> Option<Rect> {
-    let (a, b) = DRAG.get()?;
-    FROZEN.with_borrow(|f| f.as_ref().map(|f| Rect::from_drag(a, b, f.image.w, f.image.h)))
-}
-
-fn finish(hwnd: HWND) {
-    let Some(r) = selection() else { return };
-    if r.width() < 4 || r.height() < 4 {
-        // A click rather than a drag: stay open and wait for a real selection.
-        DRAG.set(None);
-        unsafe {
-            let _ = InvalidateRect(Some(hwnd), None, false);
-        }
+/// Captures the screen the mouse is on, without showing the selection screen.
+fn capture_full_screen(hwnd: HWND) {
+    if overlay::is_open() || settings_window::is_open() {
         return;
     }
-    let Some(image) = hide_overlay(hwnd) else { return };
-    let rgb = pixels::crop_rgb(image.bytes(), image.w, r);
-    drop(image);
-    let (w, h) = (r.width(), r.height());
-    if let Err(e) = output::copy_dib(hwnd, &pixels::dib_from_rgb(&rgb, w, h)) {
+    let r = desktop::screen_at(desktop::cursor());
+    match capture::gdi(r.left, r.top, r.width(), r.height()) {
+        Ok(img) => {
+            if deliver(hwnd, Some(Picture::crop(&img, r.offset(-r.left, -r.top)))) {
+                notify(hwnd, "Full screen captured and copied."); // nothing else shows that it worked
+            }
+        }
+        Err(e) => notify(hwnd, &format!("Could not capture the screen: {e}")),
+    }
+}
+
+/// Copies a picture to the clipboard and saves it in the background.
+/// Returns whether it was copied; a failure has then already been reported.
+fn deliver(hwnd: HWND, picture: Option<Picture>) -> bool {
+    let Some(Picture { rgb, w, h }) = picture else { return false };
+    let copied = output::copy_dib(hwnd, &pixels::dib_from_rgb(&rgb, w, h));
+    if let Err(e) = &copied {
         notify(hwnd, &format!("Could not copy to the clipboard: {e}"));
     }
     let name = format!("Snapich {}", output::timestamp());
+    let settings = SETTINGS.with_borrow(|s| s.clone());
     let target = hwnd.0 as isize;
     let save = std::thread::spawn(move || {
-        let result = pixels::encode_png(&rgb, w, h)
-            .map_err(std::io::Error::other)
-            .and_then(|png| output::save_png(&name, &png));
+        // JPEG has a size limit that a very wide desktop can exceed; PNG does not.
+        let jpeg = (settings.format == Format::Jpeg).then(|| pixels::encode_jpeg(&rgb, w, h).ok()).flatten();
+        let result = match jpeg {
+            Some(bytes) => Ok((bytes, Format::Jpeg)),
+            None => pixels::encode_png(&rgb, w, h).map(|b| (b, Format::Png)).map_err(std::io::Error::other),
+        }
+        .and_then(|(bytes, format)| {
+            output::save(&output::captures_dir(&settings.folder)?, &name, format.extension(), &bytes)
+        });
         if let Err(e) = result {
             let text = Box::into_raw(Box::new(e.to_string()));
             unsafe {
@@ -315,6 +274,95 @@ fn finish(hwnd: HWND) {
         s.retain(|t| !t.is_finished());
         s.push(save);
     });
+    copied.is_ok()
+}
+
+fn settings_file() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Snapich").join("settings.txt"))
+}
+
+pub fn hotkey_name(h: Hotkey) -> String {
+    h.name(|key| unsafe {
+        let scan = MapVirtualKeyW(key as u32, MAPVK_VK_TO_VSC) as i32;
+        let extended = matches!(key, 0x21..=0x28 | 0x2d | 0x2e) as i32; // arrows, Insert and so on
+        let mut buf = [0u16; 32];
+        let len = GetKeyNameTextW(scan << 16 | extended << 24, &mut buf);
+        String::from_utf16_lossy(&buf[..len.max(0) as usize])
+    })
+}
+
+fn unregister_hotkeys(hwnd: HWND) {
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_CAPTURE);
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_FULL_SCREEN);
+    }
+}
+
+/// Registers both hotkeys. If one is taken, the other still works.
+fn register_hotkeys(hwnd: HWND, s: &Settings) -> std::result::Result<(), String> {
+    unregister_hotkeys(hwnd);
+    let mut result = Ok(());
+    for (id, h) in [(HOTKEY_CAPTURE, s.select), (HOTKEY_FULL_SCREEN, s.full_screen)] {
+        if h.is_none() {
+            continue;
+        }
+        let mut modifiers = MOD_NOREPEAT;
+        for (bit, m) in [(SHIFT, MOD_SHIFT), (CTRL, MOD_CONTROL), (ALT, MOD_ALT)] {
+            if h.modifiers() & bit != 0 {
+                modifiers |= m;
+            }
+        }
+        if unsafe { RegisterHotKey(Some(hwnd), id, modifiers, h.key() as u32) }.is_err() {
+            result = Err(format!("Another program already uses {}.", hotkey_name(h)));
+        }
+    }
+    result
+}
+
+/// Checks, applies and stores new settings. On failure nothing changes.
+pub fn change_settings(hwnd: HWND, new: Settings) -> std::result::Result<(), String> {
+    for h in [new.select, new.full_screen] {
+        if !h.is_safe() {
+            return Err(format!("{} needs Ctrl or Alt with it, or you could no longer type that key.", hotkey_name(h)));
+        }
+    }
+    if !new.select.is_none() && new.select == new.full_screen {
+        return Err("The two hotkeys need to be different.".into());
+    }
+    output::captures_dir(&new.folder).map_err(|e| format!("That folder can't be used: {e}"))?;
+    let store = || {
+        let file = settings_file().ok_or("there is no settings folder")?;
+        std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(file, new.to_text()).map_err(|e| e.to_string())
+    };
+    if let Err(e) = register_hotkeys(hwnd, &new)
+        .and_then(|_| store().map_err(|e| format!("Could not save the settings: {e}")))
+    {
+        unregister_hotkeys(hwnd); // the window is still open
+        return Err(e);
+    }
+    SETTINGS.set(new);
+    Ok(())
+}
+
+/// Hotkeys are off while the settings window is open, so that they can be typed into it.
+pub fn settings_closed(hwnd: HWND) {
+    let settings = SETTINGS.with_borrow(|s| s.clone());
+    if let Err(e) = register_hotkeys(hwnd, &settings) {
+        notify(hwnd, &e);
+    }
+}
+
+fn captures_dir() -> std::io::Result<PathBuf> {
+    output::captures_dir(&SETTINGS.with_borrow(|s| s.folder.clone()))
+}
+
+/// Gives the tray menu time to fade out, so that it is not in the picture.
+fn let_menu_close() {
+    unsafe {
+        let _ = DwmFlush();
+    }
+    std::thread::sleep(Duration::from_millis(200));
 }
 
 fn open(path: &std::path::Path) {
@@ -325,14 +373,30 @@ fn open(path: &std::path::Path) {
 
 fn command(hwnd: HWND, id: usize) {
     match id {
-        CMD_CAPTURE => start_capture(hwnd),
-        CMD_FOLDER => match output::captures_dir() {
+        CMD_CAPTURE => {
+            let_menu_close();
+            start_capture(hwnd);
+        }
+        CMD_FULL_SCREEN => {
+            let_menu_close();
+            capture_full_screen(hwnd);
+        }
+        CMD_SETTINGS => {
+            unregister_hotkeys(hwnd);
+            let settings = SETTINGS.with_borrow(|s| s.clone());
+            let folder = captures_dir().map(|d| d.display().to_string()).unwrap_or_default();
+            if let Err(e) = settings_window::open(hwnd, &settings, &folder) {
+                settings_closed(hwnd);
+                notify(hwnd, &format!("Could not open the settings: {e}"));
+            }
+        }
+        CMD_FOLDER => match captures_dir() {
             Ok(dir) => open(&dir),
             Err(e) => notify(hwnd, &format!("Could not open the captures folder: {e}")),
         },
         CMD_MEASURE => {
             let report = bench::run(hwnd, &TIMES.with_borrow(|t| t.clone()));
-            let saved = output::captures_dir().and_then(|d| {
+            let saved = captures_dir().and_then(|d| {
                 let path = d.join("speed report.txt");
                 std::fs::write(&path, report).map(|_| path)
             });
@@ -348,83 +412,9 @@ fn command(hwnd: HWND, id: usize) {
     }
 }
 
-fn paint(hwnd: HWND) {
-    unsafe {
-        let mut ps = PAINTSTRUCT::default();
-        let dc = BeginPaint(hwnd, &mut ps);
-        let sel = selection();
-        FROZEN.with_borrow(|f| {
-            let Some(f) = f else { return };
-            let d = ps.rcPaint;
-            let (dw, dh) = (d.right - d.left, d.bottom - d.top);
-            if dw <= 0 || dh <= 0 {
-                return;
-            }
-            let Some(s) = sel else {
-                // Nothing on top of the picture, as when it first appears: copy it straight over.
-                let _ = BitBlt(dc, d.left, d.top, dw, dh, Some(f.dimmed.dc), d.left, d.top, SRCCOPY);
-                return;
-            };
-            // Compose off screen, then copy once, so dragging does not flicker.
-            let back = CreateCompatibleDC(Some(dc));
-            let bmp = CreateCompatibleBitmap(dc, dw, dh);
-            let old = SelectObject(back, bmp.into());
-            let _ = SetViewportOrgEx(back, -d.left, -d.top, None);
-            let _ = BitBlt(back, d.left, d.top, dw, dh, Some(f.dimmed.dc), d.left, d.top, SRCCOPY);
-            let _ = BitBlt(back, s.left, s.top, s.width(), s.height(), Some(f.image.dc), s.left, s.top, SRCCOPY);
-            draw_selection(hwnd, back, s, f.image.w);
-            let _ = SetViewportOrgEx(back, 0, 0, None);
-            let _ = BitBlt(dc, d.left, d.top, dw, dh, Some(back), 0, 0, SRCCOPY);
-            SelectObject(back, old);
-            let _ = DeleteObject(bmp.into());
-            let _ = DeleteDC(back);
-        });
-        let _ = EndPaint(hwnd, &ps);
-    }
-}
-
-/// The outline sits just outside the selection, with its size in a label above it.
-fn draw_selection(hwnd: HWND, dc: HDC, s: Rect, image_w: i32) {
-    unsafe {
-        let blue = CreateSolidBrush(COLORREF(0x00ff_9c2d));
-        FrameRect(dc, &RECT { left: s.left - 1, top: s.top - 1, right: s.right + 1, bottom: s.bottom + 1 }, blue);
-        let _ = DeleteObject(blue.into());
-
-        let mut text: Vec<u16> = format!(" {} x {} ", s.width(), s.height()).encode_utf16().collect();
-        let mut label = label_rect(hwnd, s, image_w);
-        let font = CreateFontW(
-            -(label.bottom - label.top) * 2 / 3, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"),
-        );
-        let old = SelectObject(dc, font.into());
-        let black = CreateSolidBrush(COLORREF(0x0020_2020));
-        FillRect(dc, &label, black);
-        let _ = DeleteObject(black.into());
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(0x00ff_ffff));
-        DrawTextW(dc, &mut text, &mut label, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(dc, old);
-        let _ = DeleteObject(font.into());
-    }
-}
-
-fn label_rect(hwnd: HWND, s: Rect, image_w: i32) -> RECT {
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
-    let (w, h, gap) = (100 * dpi / 96, 22 * dpi / 96, 4 * dpi / 96);
-    let left = s.left.min(image_w - w).max(0);
-    // Above the selection, or inside its top edge when there is no room.
-    let top = if s.top >= h + gap { s.top - h - gap } else { s.top + gap };
-    RECT { left, top, right: left + w, bottom: top + h }
-}
-
-/// Asks for a repaint of only the area this selection touches.
-fn invalidate(hwnd: HWND, s: Rect) {
-    let image_w = FROZEN.with_borrow(|f| f.as_ref().map_or(0, |f| f.image.w));
-    unsafe {
-        let outline = RECT { left: s.left - 1, top: s.top - 1, right: s.right + 1, bottom: s.bottom + 1 };
-        let _ = InvalidateRect(Some(hwnd), Some(&outline), false);
-        let _ = InvalidateRect(Some(hwnd), Some(&label_rect(hwnd, s, image_w)), false);
-    }
+/// Asks the keyboard itself: the message only knows about Shift if we have the keyboard focus.
+fn shift_held() -> bool {
+    unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 }
 }
 
 fn mouse(l: LPARAM) -> (i32, i32) {
@@ -433,8 +423,14 @@ fn mouse(l: LPARAM) -> (i32, i32) {
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_HOTKEY if wp.0 == HOTKEY_CANCEL as usize => drop(hide_overlay(hwnd)),
-        WM_HOTKEY => start_capture(hwnd),
+        WM_HOTKEY => match wp.0 as i32 {
+            HOTKEY_CAPTURE => start_capture(hwnd),
+            HOTKEY_FULL_SCREEN => capture_full_screen(hwnd),
+            overlay::HOTKEY_CANCEL => overlay::hide(hwnd),
+            overlay::HOTKEY_SCREEN => _ = deliver(hwnd, overlay::pick_screen(hwnd)),
+            overlay::HOTKEY_ALL => _ = deliver(hwnd, overlay::pick_all(hwnd)),
+            _ => {}
+        },
         WM_TRAY => match lp.0 as u32 {
             WM_LBUTTONUP => start_capture(hwnd),
             WM_RBUTTONUP => tray_menu(hwnd),
@@ -446,35 +442,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             notify(hwnd, &format!("The capture was not saved: {text}"));
         }
         WM_ERASEBKGND => return LRESULT(1),
-        WM_PAINT => paint(hwnd),
-        WM_LBUTTONDOWN if overlay_visible() => {
-            unsafe { SetCapture(hwnd) };
-            DRAG.set(Some((mouse(lp), mouse(lp))));
-        }
-        WM_MOUSEMOVE => {
-            if let Some((a, _)) = DRAG.get() {
-                if let Some(old) = selection() {
-                    invalidate(hwnd, old);
-                }
-                DRAG.set(Some((a, mouse(lp))));
-                if let Some(new) = selection() {
-                    invalidate(hwnd, new);
-                }
-            }
-        }
-        WM_LBUTTONUP => {
-            if let Some((a, _)) = DRAG.get() {
-                DRAG.set(Some((a, mouse(lp))));
-                unsafe {
-                    let _ = ReleaseCapture();
-                }
-                finish(hwnd);
-            }
-        }
-        WM_RBUTTONUP if overlay_visible() => drop(hide_overlay(hwnd)),
-        WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize && overlay_visible() => drop(hide_overlay(hwnd)),
+        WM_PAINT => overlay::paint(hwnd),
+        WM_LBUTTONDOWN if overlay::is_open() => overlay::mouse_down(hwnd, mouse(lp)),
+        WM_MOUSEMOVE if overlay::is_open() => overlay::mouse_move(hwnd, mouse(lp), shift_held()),
+        WM_LBUTTONUP if overlay::is_open() => _ = deliver(hwnd, overlay::mouse_up(hwnd, mouse(lp), shift_held())),
+        WM_RBUTTONUP => overlay::hide(hwnd),
         // Switching to another program cancels, so the frozen picture can never trap anyone.
-        WM_ACTIVATE if wp.0 & 0xffff == 0 && overlay_visible() => drop(hide_overlay(hwnd)),
+        WM_ACTIVATE if wp.0 & 0xffff == 0 => overlay::hide(hwnd),
         WM_DPICHANGED => {} // the window always covers the whole desktop; never resize it
         WM_DESTROY => unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd));
@@ -485,4 +459,3 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
     LRESULT(0)
 }
-

@@ -1,6 +1,6 @@
 //! "Measure speed": times the selection screen and each capture method, and writes a report.
 
-use crate::{app, capture};
+use crate::{capture, overlay};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
@@ -19,17 +19,18 @@ fn stats(mut ms: Vec<f64>) -> String {
     )
 }
 
-fn timings(t: &[app::Timing]) -> String {
-    let median = |part: fn(&app::Timing) -> f64| {
+fn timings(t: &[overlay::Timing]) -> String {
+    let median = |part: fn(&overlay::Timing) -> f64| {
         let mut v: Vec<f64> = t.iter().map(part).collect();
         v.sort_by(f64::total_cmp);
         v[v.len() / 2]
     };
     format!(
-        "{}\r\n    of which: capture {:.1}, dim {:.1}, paint {:.1}, wait for display {:.1}",
-        stats(t.iter().map(app::Timing::total).collect()),
+        "{}\r\n    of which: capture {:.1}, dim {:.1}, find windows {:.1}, paint {:.1}, wait for display {:.1}",
+        stats(t.iter().map(overlay::Timing::total).collect()),
         median(|t| t.capture),
         median(|t| t.dim),
+        median(|t| t.find),
         median(|t| t.paint),
         median(|t| t.display),
     )
@@ -64,7 +65,7 @@ fn gpu_line(name: &str, f: impl Fn() -> windows::core::Result<capture::GpuFrame>
     format!("{name}: {}   ({}x{}){note}", stats(times), f.w, f.h)
 }
 
-pub fn run(hwnd: HWND, real_uses: &[app::Timing]) -> String {
+pub fn run(hwnd: HWND, real_uses: &[overlay::Timing]) -> String {
     let mut r = String::new();
     let (private, working) = memory();
     let (x, y, w, h) = capture::virtual_screen();
@@ -74,14 +75,14 @@ pub fn run(hwnd: HWND, real_uses: &[app::Timing]) -> String {
 
     let mut shown = Vec::new();
     for _ in 0..ROUNDS {
-        match app::show_overlay(hwnd) {
+        match overlay::show(hwnd) {
             Ok(timing) => shown.push(timing),
             Err(e) => {
                 let _ = writeln!(r, "Selection screen failed: {e}\r");
                 break;
             }
         }
-        app::hide_overlay(hwnd);
+        overlay::hide(hwnd);
         std::thread::sleep(Duration::from_millis(50));
     }
     if !shown.is_empty() {

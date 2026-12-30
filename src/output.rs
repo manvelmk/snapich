@@ -2,7 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -46,17 +46,22 @@ pub fn copy_dib(owner: HWND, dib: &[u8]) -> windows::core::Result<()> {
     }
 }
 
-/// `Pictures\Snapich`, created if needed. Follows a Pictures folder moved to OneDrive.
-pub fn captures_dir() -> std::io::Result<PathBuf> {
-    let dir = unsafe {
+/// The chosen folder, or `Pictures\Snapich` (following a Pictures folder moved to OneDrive).
+/// Created if needed.
+pub fn captures_dir(chosen: &str) -> std::io::Result<PathBuf> {
+    let dir = if chosen.is_empty() { default_dir()? } else { PathBuf::from(chosen) };
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn default_dir() -> std::io::Result<PathBuf> {
+    unsafe {
         let p = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None)
             .map_err(std::io::Error::other)?;
         let s = p.to_string();
         CoTaskMemFree(Some(p.0 as *const _));
-        PathBuf::from(s.map_err(std::io::Error::other)?).join("Snapich")
-    };
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
+        Ok(PathBuf::from(s.map_err(std::io::Error::other)?).join("Snapich"))
+    }
 }
 
 pub fn timestamp() -> String {
@@ -68,11 +73,10 @@ pub fn timestamp() -> String {
 }
 
 /// Saves under a name that is not taken yet; never overwrites.
-pub fn save_png(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    let dir = captures_dir()?;
+pub fn save(dir: &Path, name: &str, extension: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     for n in 1.. {
         let suffix = if n == 1 { String::new() } else { format!(" ({n})") };
-        let path = dir.join(format!("{name}{suffix}.png"));
+        let path = dir.join(format!("{name}{suffix}.{extension}"));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
                 if let Err(e) = f.write_all(bytes) {

@@ -26,6 +26,32 @@ impl Rect {
     pub fn height(&self) -> i32 {
         self.bottom - self.top
     }
+    pub fn is_empty(&self) -> bool {
+        self.width() <= 0 || self.height() <= 0
+    }
+    pub fn contains(&self, p: (i32, i32)) -> bool {
+        p.0 >= self.left && p.0 < self.right && p.1 >= self.top && p.1 < self.bottom
+    }
+    pub fn intersect(&self, o: &Rect) -> Rect {
+        Rect {
+            left: self.left.max(o.left),
+            top: self.top.max(o.top),
+            right: self.right.min(o.right),
+            bottom: self.bottom.min(o.bottom),
+        }
+    }
+    pub fn offset(&self, dx: i32, dy: i32) -> Rect {
+        Rect {
+            left: self.left + dx,
+            top: self.top + dy,
+            right: self.right + dx,
+            bottom: self.bottom + dy,
+        }
+    }
+    /// The nearest point inside this rectangle, which must not be empty.
+    pub fn nearest(&self, p: (i32, i32)) -> (i32, i32) {
+        (p.0.clamp(self.left, self.right - 1), p.1.clamp(self.top, self.bottom - 1))
+    }
 }
 
 /// Copies `r` out of a top-down BGRA image `w` pixels wide, as tightly packed RGB.
@@ -89,9 +115,36 @@ pub fn encode_png(rgb: &[u8], w: i32, h: i32) -> Result<Vec<u8>, png::EncodingEr
     Ok(out)
 }
 
+pub fn encode_jpeg(rgb: &[u8], w: i32, h: i32) -> Result<Vec<u8>, String> {
+    let (Ok(w), Ok(h)) = (u16::try_from(w), u16::try_from(h)) else {
+        return Err("the image is too large for JPEG".into());
+    };
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, 90)
+        .encode(rgb, w, h, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rect_helpers() {
+        let r = Rect { left: 10, top: 20, right: 30, bottom: 40 };
+        assert!(r.contains((10, 20)) && !r.contains((30, 20)));
+        assert_eq!(r.nearest((100, 0)), (29, 20));
+        assert!(r.intersect(&r.offset(20, 0)).is_empty());
+        assert_eq!(r.intersect(&r.offset(5, 5)), Rect { left: 15, top: 25, right: 30, bottom: 40 });
+    }
+
+    #[test]
+    fn jpeg_is_written() {
+        let bytes = encode_jpeg(&[200; 16 * 16 * 3], 16, 16).unwrap();
+        assert!(bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9]));
+        assert!(encode_jpeg(&[], 70_000, 1).is_err());
+    }
 
     #[test]
     fn drag_works_in_any_direction_and_reaches_edges() {

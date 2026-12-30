@@ -2,6 +2,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod pixels;
+mod settings;
 
 #[cfg(windows)]
 mod app;
@@ -10,7 +11,13 @@ mod bench;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
 mod output;
+#[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
+mod settings_window;
 
 #[cfg(windows)]
 fn main() {
