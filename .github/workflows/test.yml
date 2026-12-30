@@ -23,6 +23,9 @@ jobs:
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'snapich did not finish' }
           Get-Content report.txt
           if (-not (Select-String -Quiet 'selection screen visible' report.txt)) { throw 'no selection screen' }
+      - name: Edit images
+        shell: pwsh
+        run: tests/editor.ps1 target/release/snapich.exe
       - name: Record video
         shell: pwsh
         run: tests/record.ps1 target/release/snapich.exe recordings

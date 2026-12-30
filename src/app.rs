@@ -5,7 +5,7 @@ use crate::recorder::{Event, Job, Recorder, Target};
 use crate::overlay::{self, Picked, Picture, Timing};
 use crate::settings::{Format, Hotkey, Settings, ALT, CTRL, SHIFT};
 use crate::{
-    bench, capture, desktop, library, library_model, output, pixels, record_bar, recorder, settings_window, startup,
+    bench, capture, desktop, editor, images, library, library_model, output, pixels, record_bar, recorder, settings_window, startup,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -35,6 +35,7 @@ const CMD_FULL_SCREEN: usize = 5;
 const CMD_SETTINGS: usize = 6;
 const CMD_LIBRARY: usize = 7;
 const CMD_RECORD: usize = 8;
+const CMD_EDIT: usize = 9;
 const CMD_FOLDER: usize = 2;
 const CMD_MEASURE: usize = 3;
 const CMD_QUIT: usize = 4;
@@ -177,7 +178,7 @@ fn run() -> Result<()> {
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            if settings_window::handles(&msg) || library::handles(&msg) {
+            if settings_window::handles(&msg) || library::handles(&msg) || editor::handles(&msg) {
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -206,6 +207,7 @@ fn stay_responsive() {
 
 /// Ends a recording and lets everything that is still being written finish.
 fn finish_work() {
+    editor::save_now();
     if let Some(r) = RECORDING.take() {
         r.recorder.stop();
         r.recorder.wait();
@@ -362,6 +364,7 @@ fn record_and_exit(args: &[String]) {
         _ => Target::Area(desktop::screen_at((0, 0))),
     };
     let report = file.with_extension("txt");
+    let video = file.clone();
     let job = Job {
         target,
         work_file: file.with_extension("part.mp4"),
@@ -381,6 +384,10 @@ fn record_and_exit(args: &[String]) {
     std::thread::sleep(Duration::from_secs(args[3].parse().unwrap_or(5)));
     recorder.stop();
     recorder.wait();
+    let small = images::thumbnail(&video, (200, 130)).map(|t| (t.w, t.h));
+    let length = images::length(&video);
+    let more = std::fs::OpenOptions::new().append(true).open(video.with_extension("txt"));
+    let _ = more.map(|mut f| std::io::Write::write_all(&mut f, format!("thumbnail {small:?} length {length:?}\n").as_bytes()));
 }
 
 fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -439,6 +446,7 @@ fn tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, CMD_RECORD, record);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_LIBRARY, w!("Library"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_EDIT, w!("Edit last capture"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_FOLDER, w!("Open captures folder"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Settings"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_MEASURE, w!("Measure speed"));
@@ -473,7 +481,7 @@ fn capture_full_screen(hwnd: HWND) {
     let r = desktop::screen_at(desktop::cursor());
     match capture::gdi(r.left, r.top, r.width(), r.height()) {
         Ok(img) => {
-            if deliver(hwnd, Picture::crop(&img, r.offset(-r.left, -r.top))) {
+            if deliver(hwnd, Picture::crop(&img, r.offset(-r.left, -r.top)), false) {
                 notify(hwnd, "Full screen captured and copied."); // nothing else shows that it worked
             }
         }
@@ -483,7 +491,7 @@ fn capture_full_screen(hwnd: HWND) {
 
 fn picked(hwnd: HWND, choice: Option<Picked>) {
     match choice {
-        Some(Picked::Picture(p)) => _ = deliver(hwnd, p),
+        Some(Picked::Picture(p)) => _ = deliver(hwnd, p, overlay::wants_edit()),
         Some(Picked::Video(target)) => start_recording(hwnd, target),
         None => {}
     }
@@ -491,7 +499,7 @@ fn picked(hwnd: HWND, choice: Option<Picked>) {
 
 /// Copies a picture to the clipboard and saves it in the background.
 /// Returns whether it was copied; a failure has then already been reported.
-fn deliver(hwnd: HWND, Picture { rgb, w, h }: Picture) -> bool {
+fn deliver(hwnd: HWND, Picture { rgb, w, h }: Picture, edit: bool) -> bool {
     let copied = output::copy(hwnd, &[(output::CF_DIB, pixels::dib_from_rgb(&rgb, w, h))]);
     if let Err(e) = &copied {
         notify(hwnd, &format!("Could not copy to the clipboard: {e}"));
@@ -510,6 +518,7 @@ fn deliver(hwnd: HWND, Picture { rgb, w, h }: Picture) -> bool {
             output::save(&output::captures_dir(&settings.folder)?, &name, format.extension(), &bytes)
         });
         let (msg, lp) = match result {
+            Ok(path) if edit => (WM_SAVED, Box::into_raw(Box::new(path)) as isize),
             Ok(_) => (WM_SAVED, 0),
             Err(e) => (WM_SAVE_FAILED, Box::into_raw(Box::new(e.to_string())) as isize),
         };
@@ -676,6 +685,8 @@ fn command(hwnd: HWND, id: usize) {
                 Err(e) => notify(hwnd, &format!("Could not save the speed report: {e}")),
             }
         }
+        CMD_EDIT => editor::open_newest(),
+        CMD_QUIT if !editor::close() => {}
         CMD_QUIT => {
             finish_work();
             unsafe { _ = DestroyWindow(hwnd) };
@@ -700,6 +711,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             HOTKEY_FULL_SCREEN => capture_full_screen(hwnd),
             overlay::HOTKEY_VIDEO => overlay::toggle_video(hwnd),
             overlay::HOTKEY_MICROPHONE => overlay::toggle_microphone(hwnd),
+            overlay::HOTKEY_EDIT => overlay::toggle_edit(hwnd),
             overlay::HOTKEY_CANCEL => overlay::hide(hwnd),
             overlay::HOTKEY_SCREEN => picked(hwnd, overlay::pick_screen(hwnd)),
             overlay::HOTKEY_ALL => picked(hwnd, overlay::pick_all(hwnd)),
@@ -716,7 +728,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let text = unsafe { Box::from_raw(lp.0 as *mut String) };
             notify(hwnd, &format!("The capture was not saved: {text}"));
         }
-        WM_SAVED => library::changed(),
+        WM_SAVED => {
+            library::changed();
+            if lp.0 != 0 {
+                editor::open(&unsafe { Box::from_raw(lp.0 as *mut PathBuf) });
+            }
+        }
         WM_PROBLEM => notify(hwnd, &unsafe { Box::from_raw(lp.0 as *mut String) }),
         WM_RECORDED => recording_done(hwnd, *unsafe { Box::from_raw(lp.0 as *mut _) }),
         WM_RECOVERED => {

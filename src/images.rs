@@ -1,6 +1,6 @@
 //! Reading saved captures with the image decoders built into Windows.
 
-use crate::library_model::fit;
+use crate::library_model::{fit, mp4_seconds};
 use std::path::Path;
 use windows::core::{Error, Result};
 use windows::core::HSTRING;
@@ -20,12 +20,16 @@ pub struct Decoded {
 /// Decodes an image, scaled down to fit `max` if given. The thread must have initialized COM.
 pub fn decode(path: &Path, max: Option<(u32, u32)>) -> Result<Decoded> {
     // Read first rather than letting the decoder keep the file open, which would block deleting it.
-    let bytes = std::fs::read(path).map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    decode_bytes(&std::fs::read(path).map_err(|e| Error::new(E_FAIL, e.to_string()))?, max)
+}
+
+/// Decodes an image file that is already in memory.
+pub fn decode_bytes(bytes: &[u8], max: Option<(u32, u32)>) -> Result<Decoded> {
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = factory.CreateStream()?;
-        stream.InitializeFromMemory(&bytes)?;
+        stream.InitializeFromMemory(bytes)?;
         let decoder =
             factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
         let frame = decoder.GetFrame(0)?;
@@ -50,6 +54,11 @@ pub fn decode(path: &Path, max: Option<(u32, u32)>) -> Result<Decoded> {
         converter.CopyPixels(std::ptr::null(), sw * 4, &mut bgr)?;
         Ok(Decoded { w: sw, h: sh, bgr })
     }
+}
+
+/// The length of a video in seconds.
+pub fn length(path: &Path) -> Option<f64> {
+    mp4_seconds(&mut std::fs::File::open(path).ok()?)
 }
 
 pub fn is_video(path: &Path) -> bool {

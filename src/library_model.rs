@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::io::{Read, Seek, SeekFrom};
 
 /// True if every word of the search is somewhere in the name, ignoring case.
 pub fn matches(name: &str, search: &str) -> bool {
@@ -55,6 +56,45 @@ pub fn file_drop(paths: &[String]) -> Vec<u8> {
     }
     out.extend_from_slice(&[0, 0]);
     out
+}
+
+/// The length of an MP4 file in seconds.
+pub fn mp4_seconds(file: &mut (impl Read + Seek)) -> Option<f64> {
+    // The file is a row of boxes, each with a size and a name. "moov" describes the video, and
+    // begins with "mvhd", which has the length.
+    let mut header = [0; 16];
+    let mut at = 0u64;
+    for _ in 0..1000 {
+        file.seek(SeekFrom::Start(at)).ok()?;
+        file.read_exact(&mut header[..8]).ok()?;
+        let mut size = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
+        if &header[4..8] == b"moov" {
+            at += 8;
+            continue; // look inside
+        }
+        if &header[4..8] == b"mvhd" {
+            let mut b = [0; 32];
+            file.read_exact(&mut b).ok()?;
+            let u32_at = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap()) as f64;
+            let (scale, length) = match b[0] {
+                0 => (u32_at(12), u32_at(16)),
+                _ => (u32_at(20), u32_at(24) * 4294967296.0 + u32_at(28)),
+            };
+            return (scale > 0.0).then_some(length / scale);
+        }
+        if size == 1 {
+            file.read_exact(&mut header[8..]).ok()?;
+            size = u64::from_be_bytes(header[8..].try_into().unwrap());
+        }
+        at = at.checked_add(size.max(8))?;
+    }
+    None
+}
+
+/// A length such as 0:07 or 1:02:03.
+pub fn clock_text(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h == 0 { format!("{m}:{s:02}") } else { format!("{h}:{m:02}:{s:02}") }
 }
 
 /// Hands out a limited number of numbered places, reusing the one not looked at for longest.
@@ -128,6 +168,32 @@ mod tests {
         assert_eq!(&d[20..], [b'A', 0, 0, 0, b'B', 0, 0, 0, 0, 0]);
         assert_eq!(d[0], 20);
         assert_eq!(d[16], 1);
+    }
+
+    #[test]
+    fn video_lengths_are_read() {
+        let part = |name: &[u8], content: &[u8]| {
+            [&(content.len() as u32 + 8).to_be_bytes(), name, content].concat()
+        };
+        let mut mvhd = vec![0; 100];
+        mvhd[12..16].copy_from_slice(&600u32.to_be_bytes());
+        mvhd[16..20].copy_from_slice(&4500u32.to_be_bytes());
+        let moov = part(b"moov", &part(b"mvhd", &mvhd));
+        let mut long = vec![0; 100];
+        long[0] = 1;
+        long[20..24].copy_from_slice(&10u32.to_be_bytes());
+        long[28..32].copy_from_slice(&75u32.to_be_bytes());
+        let big = [&[0, 0, 0, 1], b"mdat".as_slice(), &21u64.to_be_bytes(), b"video"].concat();
+        for file in [
+            [part(b"ftyp", b"mp42"), part(b"mdat", b"video"), moov].concat(),
+            [part(b"ftyp", b"mp42"), big, part(b"moov", &part(b"mvhd", &long))].concat(),
+        ] {
+            let read = |f: &[u8]| mp4_seconds(&mut std::io::Cursor::new(f));
+            assert_eq!(read(&file), Some(7.5));
+            assert_eq!(read(&file[..40]), None);
+        }
+        assert_eq!(mp4_seconds(&mut std::io::Cursor::new([0; 500])), None);
+        assert_eq!([clock_text(7), clock_text(3723)], ["0:07", "1:02:03"]);
     }
 
     #[test]

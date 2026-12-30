@@ -4,8 +4,9 @@
 //! borrowed while calling anything that can send a message.
 
 use crate::images;
-use crate::library_model::{check_name, file_drop, matches, Slots};
-use crate::{app, desktop, output, pixels};
+use crate::library_model::{check_name, clock_text, file_drop, matches, Slots};
+use crate::overlay::{draw_text, text_width};
+use crate::{app, desktop, editor, output, pixels};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::os::windows::ffi::OsStrExt;
@@ -32,7 +33,9 @@ const COPY: i32 = 111;
 const RENAME: i32 = 112;
 const DELETE: i32 = 113;
 const SHOW: i32 = 114;
-const BUTTONS: [(i32, PCWSTR, i32); 5] = [
+const EDIT: i32 = 115;
+const BUTTONS: [(i32, PCWSTR, i32); 6] = [
+    (EDIT, w!("Edit"), 70),
     (OPEN, w!("Open"), 70),
     (COPY, w!("Copy"), 70),
     (RENAME, w!("Rename"), 78),
@@ -107,6 +110,8 @@ struct Thumbnail {
     key: Key,
     size: (u32, u32),
     image: Option<images::Decoded>,
+    /// For videos, such as 0:42.
+    length: Option<String>,
 }
 
 thread_local! {
@@ -244,7 +249,7 @@ fn set_dpi(dpi: i32) {
         );
         let (tw, th) = thumbnail_size(dpi);
         let images = ImageList_Create(tw, th, ILC_COLOR32, 32, 32);
-        if let Some(bmp) = thumbnail_bitmap(tw, th, None) {
+        if let Some(bmp) = thumbnail_bitmap(tw, th, None, None) {
             ImageList_Add(images, bmp, None);
             let _ = DeleteObject(bmp.into());
         }
@@ -311,6 +316,10 @@ fn scan(dir: &Path) -> Vec<Entry> {
         .collect();
     files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.path.cmp(&a.path)));
     files
+}
+
+pub fn newest_image(dir: &Path) -> Option<PathBuf> {
+    scan(dir).into_iter().find(|e| !e.is_video()).map(|e| e.path)
 }
 
 /// Rereads the folder and shows it, keeping the selection.
@@ -409,7 +418,11 @@ fn update_status() {
         let _ = ShowWindow(item(EMPTY), if empty.is_empty() { SW_HIDE } else { SW_SHOW });
         let _ = ShowWindow(item(LIST), if empty.is_empty() { SW_SHOW } else { SW_HIDE });
         for (id, ..) in BUTTONS {
-            let on = if matches!(id, RENAME | SHOW) { chosen.len() == 1 } else { !chosen.is_empty() };
+            let on = match id {
+                RENAME | SHOW => chosen.len() == 1,
+                EDIT => chosen.len() == 1 && !chosen[0].is_video(),
+                _ => !chosen.is_empty(),
+            };
             let _ = EnableWindow(item(id), on);
         }
     }
@@ -435,7 +448,11 @@ fn make_thumbnails(jobs: &Jobs, target: isize) {
             }
         };
         let image = images::thumbnail(&job.key.0, job.size).ok();
-        let done = Box::into_raw(Box::new(Thumbnail { key: job.key, size: job.size, image }));
+        let video = images::is_video(&job.key.0);
+        let length = video.then(|| images::length(&job.key.0).map_or("Video".into(), |s| clock_text(s.round() as u64)));
+        // A video without a picture still gets a card with its length.
+        let image = image.or(video.then(|| images::Decoded { w: 1, h: 1, bgr: vec![0xf3; 4] }));
+        let done = Box::into_raw(Box::new(Thumbnail { key: job.key, size: job.size, image, length }));
         unsafe {
             let hwnd = HWND(target as *mut _);
             if PostMessageW(Some(hwnd), WM_THUMBNAIL, WPARAM(0), LPARAM(done as isize)).is_err() {
@@ -481,7 +498,7 @@ fn thumbnail_ready(t: Thumbnail) {
     };
     let (tw, th) = thumbnail_size(dpi);
     unsafe {
-        let Some(bmp) = thumbnail_bitmap(tw, th, Some(&image)) else { return };
+        let Some(bmp) = thumbnail_bitmap(tw, th, Some(&image), t.length.as_deref().map(|l| (l, dpi))) else { return };
         if (slot as i32) < ImageList_GetImageCount(images) {
             let _ = ImageList_Replace(images, slot as i32, bmp, None);
         } else {
@@ -492,8 +509,12 @@ fn thumbnail_ready(t: Thumbnail) {
     list(LVM_REDRAWITEMS, index, index as isize);
 }
 
-/// The image centred on a white card with a thin outline around it, or an empty card.
-fn thumbnail_bitmap(tw: i32, th: i32, image: Option<&images::Decoded>) -> Option<HBITMAP> {
+/// The image centred on a white card with a thin outline around it, or an empty card. A video
+/// also shows its length, for the given scaling.
+fn thumbnail_bitmap(
+    tw: i32, th: i32, image: Option<&images::Decoded>, length: Option<(&str, i32)>,
+) -> Option<HBITMAP> {
+    let image = image.filter(|i| i.w > 1 || i.h > 1);
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -528,6 +549,19 @@ fn thumbnail_bitmap(tw: i32, th: i32, image: Option<&images::Decoded>) -> Option
                 px[(y * tw + x) as usize] = color | 0xff00_0000;
             }
         }
+        if let Some((text, dpi)) = length {
+            let dc = CreateCompatibleDC(None);
+            let old = SelectObject(dc, bmp.into());
+            let text = format!("\u{25b6} {text}");
+            let (right, bottom) = (left + w - 4, top + h - 4);
+            let (bw, bh) = (text_width(&text, dpi), 22 * dpi / 96);
+            let r = pixels::Rect { left: right - bw, top: bottom - bh, right, bottom };
+            draw_text(dc, r, dpi, &text, Some(COLORREF(0x0020_2020)));
+            SelectObject(dc, old);
+            let _ = DeleteDC(dc);
+            let _ = GdiFlush();
+            px.iter_mut().for_each(|p| *p |= 0xff00_0000); // GDI clears it
+        }
         Some(bmp)
     }
 }
@@ -543,6 +577,8 @@ fn command(id: i32) {
     let Some(first) = chosen.first() else { return };
     match id {
         OPEN => chosen.iter().take(10).for_each(|e| app::open_path(&e.path)),
+        EDIT if chosen.len() == 1 && !first.is_video() => editor::open(&first.path),
+        EDIT => command(OPEN),
         COPY => copy(&chosen),
         RENAME if chosen.len() == 1 => {
             let index = list(LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
@@ -599,7 +635,10 @@ fn delete(chosen: &[Entry]) {
     let at = list(LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize).max(0) as usize;
     let mut from: Vec<u16> = Vec::new();
     for e in chosen {
-        from.extend(e.path.as_os_str().encode_wide().chain([0]));
+        // An edited image takes its original and layers along, and gets them back when restored.
+        for path in [Some(e.path.clone()), editor::project_of(&e.path)].into_iter().flatten() {
+            from.extend(path.as_os_str().encode_wide().chain([0]));
+        }
     }
     from.push(0);
     let mut op = SHFILEOPSTRUCTW {
@@ -638,6 +677,7 @@ fn rename(index: usize, typed: &str) {
     };
     match moved {
         Ok(()) => {
+            editor::renamed(&entry.path, &new);
             with(|l| l.select_next = Some(new));
             changed();
         }
@@ -649,20 +689,21 @@ fn rename(index: usize, typed: &str) {
 }
 
 fn context_menu(hwnd: HWND) {
-    let chosen = selected().len();
-    if chosen == 0 {
+    let chosen = selected();
+    if chosen.is_empty() {
         return;
     }
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         for (id, text) in [
-            (OPEN, w!("Open\tEnter")),
+            (EDIT, w!("Edit\tEnter")),
+            (OPEN, w!("Open in another app")),
             (COPY, w!("Copy\tCtrl+C")),
             (RENAME, w!("Rename\tF2")),
             (SHOW, w!("Show in folder")),
             (DELETE, w!("Delete\tDel")),
         ] {
-            let off = chosen > 1 && matches!(id, RENAME | SHOW);
+            let off = chosen.len() > 1 && matches!(id, RENAME | SHOW | EDIT) || id == EDIT && chosen[0].is_video();
             let _ = AppendMenuW(menu, if off { MF_GRAYED } else { MF_STRING }, id as usize, text);
         }
         let p = desktop::cursor();
@@ -729,7 +770,7 @@ fn notify(lp: LPARAM) -> LRESULT {
             });
         }
         LVN_ITEMCHANGED | LVN_ODSTATECHANGED => update_status(),
-        LVN_ITEMACTIVATE => command(OPEN),
+        LVN_ITEMACTIVATE => command(EDIT),
         LVN_ENDLABELEDITW => {
             let it = unsafe { &(*(lp.0 as *const NMLVDISPINFOW)).item };
             if !it.pszText.is_null() {
@@ -748,7 +789,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_GETMINMAXINFO => {
             let dpi = with(|l| l.dpi).unwrap_or(96);
             let info = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
-            info.ptMinTrackSize = POINT { x: 740 * dpi / 96, y: 360 * dpi / 96 };
+            info.ptMinTrackSize = POINT { x: 816 * dpi / 96, y: 360 * dpi / 96 };
         }
         WM_DPICHANGED => {
             let r = unsafe { *(lp.0 as *const RECT) };

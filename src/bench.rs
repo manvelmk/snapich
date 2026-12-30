@@ -1,6 +1,6 @@
 //! "Measure speed": times the selection screen and each capture method, and writes a report.
 
-use crate::{capture, overlay};
+use crate::{capture, editor, overlay};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
@@ -90,6 +90,13 @@ pub fn run(hwnd: HWND, real_uses: &[overlay::Timing]) -> String {
     }
     if !real_uses.is_empty() {
         let _ = writeln!(r, "Same, from your {} real captures: {}\r", real_uses.len(), timings(real_uses));
+    }
+
+    if let Ok((draw, show)) = editor::measure_change(w, h) {
+        let _ = writeln!(r, "Editor, one change to a picture of {w}x{h}: draw {draw:.1} ms, show {show:.1} ms\r");
+    }
+    if let Ok((draw, show)) = editor::measure_change(5120, 1600) {
+        let _ = writeln!(r, "Editor, one change to a picture of 5120x1600: draw {draw:.1} ms, show {show:.1} ms\r");
     }
 
     let _ = writeln!(r, "\r\nCapture methods, picture only:\r");

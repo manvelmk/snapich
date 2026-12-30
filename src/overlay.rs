@@ -22,10 +22,11 @@ pub const HOTKEY_SCREEN: i32 = 11;
 pub const HOTKEY_ALL: i32 = 12;
 pub const HOTKEY_VIDEO: i32 = 13;
 pub const HOTKEY_MICROPHONE: i32 = 14;
+pub const HOTKEY_EDIT: i32 = 15;
 pub const BACKGROUND: COLORREF = COLORREF(0x0020_2020);
 const BLUE: COLORREF = COLORREF(0x00ff_9c2d);
 
-const PHOTO_HINT: &str = "Drag: area     Click: window     Shift+drag: part of a window     Enter: this screen     Ctrl+A: all screens     V: record video     Esc: cancel";
+const PHOTO_HINT: &str = "Drag: area     Click: window     Shift+drag: part of a window     Enter: this screen     Ctrl+A: all screens     E: edit is off     V: record video     Esc: cancel";
 const VIDEO_HINT: &str = "RECORD VIDEO     Drag: area     Click: window     Enter: this screen     M: microphone is off     V: screenshot     Esc: cancel";
 
 struct Frozen {
@@ -58,6 +59,8 @@ thread_local! {
     static HOVER: Cell<Option<Target>> = const { Cell::new(None) };
     /// Whether the choice will be recorded rather than captured as a picture.
     static VIDEO: Cell<bool> = const { Cell::new(false) };
+    /// Whether the picture opens in the editor.
+    static EDIT: Cell<bool> = const { Cell::new(false) };
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
 }
 
@@ -118,6 +121,7 @@ pub fn show(hwnd: HWND, video: bool) -> Result<Timing> {
     let screen = desktop::screen_at(at).offset(-x, -y);
     FROZEN.set(Some(Frozen { image, dimmed, origin: (x, y), windows, screen, dpi: desktop::dpi_at(at) }));
     VIDEO.set(video);
+    EDIT.set(false);
     DRAG.set(None);
     HOVER.set(target_at((at.0 - x, at.1 - y)));
     let find = lap();
@@ -138,12 +142,13 @@ pub fn show(hwnd: HWND, video: bool) -> Result<Timing> {
     Ok(Timing { capture, dim, find, paint, display: lap() })
 }
 
-const KEYS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 5] = [
+const KEYS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 6] = [
     (HOTKEY_CANCEL, HOT_KEY_MODIFIERS(0), VK_ESCAPE),
     (HOTKEY_SCREEN, HOT_KEY_MODIFIERS(0), VK_RETURN),
     (HOTKEY_ALL, MOD_CONTROL, VK_A),
     (HOTKEY_VIDEO, HOT_KEY_MODIFIERS(0), VK_V),
     (HOTKEY_MICROPHONE, HOT_KEY_MODIFIERS(0), VK_M),
+    (HOTKEY_EDIT, HOT_KEY_MODIFIERS(0), VK_E),
 ];
 
 /// Closes the selection screen. Does nothing if it is not open.
@@ -174,6 +179,7 @@ fn hint() -> String {
     match VIDEO.get() {
         true if app::records(MICROPHONE) => VIDEO_HINT.replace("is off", "is ON"),
         true => VIDEO_HINT.into(),
+        false if EDIT.get() => PHOTO_HINT.replace("is off", "is ON"),
         false => PHOTO_HINT.into(),
     }
 }
@@ -192,6 +198,20 @@ pub fn toggle_video(hwnd: HWND) {
     VIDEO.set(!VIDEO.get());
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+/// Whether the picture that was just chosen should open in the editor.
+pub fn wants_edit() -> bool {
+    EDIT.get()
+}
+
+pub fn toggle_edit(hwnd: HWND) {
+    if !VIDEO.get() {
+        EDIT.set(!EDIT.get());
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
     }
 }
 

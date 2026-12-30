@@ -3,6 +3,12 @@
 
 mod library_model;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod doc;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod paint;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod project;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod mixer;
 mod pixels;
 mod settings;
@@ -17,6 +23,8 @@ mod bench;
 mod capture;
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod editor;
 #[cfg(windows)]
 mod images;
 #[cfg(windows)]

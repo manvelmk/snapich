@@ -4,6 +4,7 @@
 use crate::app::{self, Progress};
 use crate::audio::{MICROPHONE, SYSTEM};
 use crate::desktop;
+use crate::library_model::clock_text;
 use crate::overlay::{draw_text, text_width, BACKGROUND};
 use crate::pixels::Rect;
 use std::cell::Cell;
@@ -199,12 +200,7 @@ fn paint(hwnd: HWND) {
         let text = match progress {
             Progress::Saving => "Saving...".to_string(),
             Progress::Recording(t) | Progress::Paused(t) => {
-                let s = t.as_secs();
-                if s < 3600 {
-                    format!("{}:{:02}", s / 60, s % 60)
-                } else {
-                    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-                }
+                clock_text(t.as_secs())
             }
         };
         if progress == Progress::Saving {
