@@ -45,9 +45,9 @@ for rule in sys.argv[2:]:
     if name == "quiet-after" and any(abs(v) > 100 for v in sound[int(float(value) * 48000):]):
         wrong.append(f"sound after {value} s")
     if name == "sync":
-        # Whole beeps only: a pause can cut one, and the sound may already be on at the start.
+        # A pause can cut a beep or hide its flash, so leave out the first one after each break.
         # The flash and the beep start some constant time apart, which has to stay the same.
-        whole = [b for a, b in zip([-9] + beeps, beeps) if b - a > 0.98 and b > 0.5]
+        whole = [b for a, b in zip(beeps, beeps[1:]) if abs(b - a - 1) < 0.02]
         apart = [min((b - f for f in flashes if f <= b), default=9) * 1000 for b in whole]
         print("  sound after picture, in ms: " + " ".join(f"{d:.0f}" for d in apart))
         print("  between beeps, in ms: " + " ".join(f"{(b - a) * 1000:.1f}" for a, b in zip(beeps, beeps[1:])))
