@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (not released yet)
+## 0.2.0
 
 - Record an area, a window or a screen to MP4.
 - Records the computer's sound and the microphone, each with its own switch.
