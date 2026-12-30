@@ -48,6 +48,7 @@ Check crash 7.5
 function Colours([string]$file, $points, [string]$at = '1.5') {
   $raw = "$out\frame.bmp"; Remove-Item $raw -ErrorAction Ignore
   cmd /c "`"$ffmpeg`" -loglevel error -y -ss $at -i `"$file`" -frames:v 1 `"$raw`" 2>&1" | Out-Host
+  if (-not (Test-Path $raw)) { return @('-1,-1,-1') * 6 }
   $b = [Drawing.Bitmap]::FromFile($raw)
   foreach ($p in $points) { $c = $b.GetPixel($p[0], $p[1]); "$($c.R),$($c.G),$($c.B)" }
   "$($b.Width)x$($b.Height)"; $b.Dispose()
@@ -75,7 +76,7 @@ public static class U {
 }
 "@
 $bars = '255,0,0', '0,255,0', '0,0,255', '255,255,255', '0,0,0'
-$o = New-Object P; [void][U]::ClientToScreen([U]::FindWindowW($null, 'Scene'), [ref]$o)
+$o = New-Object P; [void][U]::ClientToScreen([U]::FindWindowW([NullString]::Value, 'Scene'), [ref]$o)
 $onScreen = 0..4 | ForEach-Object { , @(($o.X + 45 + 95 * $_), ($o.Y + 210)) }
 Near 'screen colours' (Colours "$out\screen.mp4" $onScreen) $bars
 
@@ -88,7 +89,7 @@ function Press([byte[]]$keys) {
 function Move-To($x, $y) { [void][U]::SetCursorPos($x, $y); [U]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80 }
 function Button($flag) { [U]::mouse_event($flag, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80 }
 function Click($x, $y) { Move-To $x $y; Button 2; Button 4; Start-Sleep -Milliseconds 300 }
-function Bar { $h = [U]::FindWindowW('SnapichBar', $null); if ($h -eq [IntPtr]::Zero) { return $null }; $r = New-Object R; [void][U]::GetWindowRect($h, [ref]$r); $r }
+function Bar { $h = [U]::FindWindowW('SnapichBar', [NullString]::Value); if ($h -eq [IntPtr]::Zero) { return $null }; $r = New-Object R; [void][U]::GetWindowRect($h, [ref]$r); $r }
 $shots = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Snapich'
 $capture = 0x11, 0x12, 0x53 # Ctrl+Alt+S
 function Newest { Get-ChildItem $shots -Filter *.mp4 | Sort-Object LastWriteTime | Select-Object -Last 1 }
@@ -102,7 +103,7 @@ Move-To ($o.X + 2) ($o.Y + 152); Button 2; Move-To ($o.X + 200) ($o.Y + 200); Mo
 Start-Sleep 3
 $r = Bar; if (-not $r) { $failed += 'no recording bar' } else {
   "  bar at $($r.L),$($r.T) to $($r.Right),$($r.B)"
-  foreach ($c in 'SnapichBar', 'SnapichOutline') { $a = 0; [void][U]::GetWindowDisplayAffinity([U]::FindWindowW($c, $null), [ref]$a); "  $c affinity $a"; if ($a -ne 0x11) { $failed += "$c would be recorded" } }
+  foreach ($c in 'SnapichBar', 'SnapichOutline') { $a = 0; [void][U]::GetWindowDisplayAffinity([U]::FindWindowW($c, [NullString]::Value), [ref]$a); "  $c affinity $a"; if ($a -ne 0x11) { $failed += "$c would be recorded" } }
   Click ($r.L + 120) ($r.T + 20); Start-Sleep 3; Click ($r.L + 120) ($r.T + 20); Start-Sleep 2
   Click ($r.Right - 40) ($r.T + 20)
 }
@@ -121,7 +122,7 @@ $left = @(Get-ChildItem "$env:LOCALAPPDATA\Snapich\recording").Count; "  work fi
 
 '--- app closed while recording'
 Press $capture; Press 0x56; Press 0x0D; Start-Sleep 3
-[void][U]::PostMessageW([U]::FindWindowW($null, 'Snapich'), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); if (-not $app.WaitForExit(8000)) { $failed += 'the app did not close'; $app.Kill() }
+[void][U]::PostMessageW([U]::FindWindowW([NullString]::Value, 'Snapich'), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); if (-not $app.WaitForExit(8000)) { $failed += 'the app did not close'; $app.Kill() }
 Take closed 3.5
 
 $scene.Kill()
