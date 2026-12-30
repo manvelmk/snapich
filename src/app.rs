@@ -12,7 +12,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
@@ -36,7 +36,7 @@ thread_local! {
     static FROZEN: RefCell<Option<Frozen>> = const { RefCell::new(None) };
     /// Where the drag started and where it is now, in image coordinates.
     static DRAG: Cell<Option<((i32, i32), (i32, i32))>> = const { Cell::new(None) };
-    static TIMES: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+    static TIMES: RefCell<Vec<Timing>> = const { RefCell::new(Vec::new()) };
     static SAVES: RefCell<Vec<JoinHandle<()>>> = const { RefCell::new(Vec::new()) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
@@ -56,6 +56,7 @@ fn message(text: &str, icon: MESSAGEBOX_STYLE) {
 fn run() -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        stay_responsive();
         let _mutex = CreateMutexW(None, false, w!("Local\\SnapichSingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             message("Snapich is already running. Look for its icon near the clock.", MB_ICONINFORMATION);
@@ -117,6 +118,22 @@ fn run() -> Result<()> {
             let _ = t.join();
         }
         Ok(())
+    }
+}
+
+/// Windows slows down programs that sit in the background, which is where this one lives.
+/// It uses no processor time while idle, so ask to run at full speed when the hotkey comes.
+fn stay_responsive() {
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    unsafe {
+        let me = GetCurrentProcess();
+        let size = size_of_val(&state) as u32;
+        let _ = SetProcessInformation(me, ProcessPowerThrottling, (&raw const state).cast(), size);
+        let _ = SetPriorityClass(me, ABOVE_NORMAL_PRIORITY_CLASS);
     }
 }
 
@@ -187,25 +204,50 @@ fn tray_menu(hwnd: HWND) {
     }
 }
 
-/// Freezes the desktop and shows it for selection. Returns the milliseconds until it was on screen.
-pub fn show_overlay(hwnd: HWND) -> Result<f64> {
-    let start = Instant::now();
+/// Milliseconds spent on each part of showing the selection screen.
+#[derive(Clone, Copy)]
+pub struct Timing {
+    pub capture: f64,
+    pub dim: f64,
+    pub paint: f64,
+    pub display: f64,
+}
+
+impl Timing {
+    pub fn total(&self) -> f64 {
+        self.capture + self.dim + self.paint + self.display
+    }
+}
+
+/// Freezes the desktop, shows it for selection, and returns once it is on screen.
+pub fn show_overlay(hwnd: HWND) -> Result<Timing> {
+    let mut last = Instant::now();
+    let mut lap = || {
+        let now = Instant::now();
+        let ms = (now - last).as_secs_f64() * 1000.0;
+        last = now;
+        ms
+    };
     let (x, y, w, h) = capture::virtual_screen();
     let image = capture::gdi(x, y, w, h)?;
+    let capture = lap();
     let mut dimmed = Bitmap::new(w, h)?;
     pixels::dim(image.pixels(), dimmed.pixels_mut());
+    let dim = lap();
     FROZEN.set(Some(Frozen { image, dimmed }));
     DRAG.set(None);
+    let paint;
     unsafe {
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
         let _ = InvalidateRect(Some(hwnd), None, false);
         let _ = UpdateWindow(hwnd); // paints now rather than when idle
+        paint = lap();
         let _ = SetForegroundWindow(hwnd);
         // Windows may refuse to give us keyboard focus, and Esc has to work regardless.
         let _ = RegisterHotKey(Some(hwnd), HOTKEY_CANCEL, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
         let _ = DwmFlush(); // returns once the desktop has been redrawn
     }
-    Ok(start.elapsed().as_secs_f64() * 1000.0)
+    Ok(Timing { capture, dim, paint, display: lap() })
 }
 
 pub fn hide_overlay(hwnd: HWND) -> Option<Bitmap> {
@@ -229,7 +271,7 @@ fn start_capture(hwnd: HWND) {
         return;
     }
     match show_overlay(hwnd) {
-        Ok(ms) => TIMES.with_borrow_mut(|t| t.push(ms)),
+        Ok(timing) => TIMES.with_borrow_mut(|t| t.push(timing)),
         Err(e) => notify(hwnd, &format!("Could not capture the screen: {e}")),
     }
 }
@@ -318,16 +360,19 @@ fn paint(hwnd: HWND) {
             if dw <= 0 || dh <= 0 {
                 return;
             }
+            let Some(s) = sel else {
+                // Nothing on top of the picture, as when it first appears: copy it straight over.
+                let _ = BitBlt(dc, d.left, d.top, dw, dh, Some(f.dimmed.dc), d.left, d.top, SRCCOPY);
+                return;
+            };
             // Compose off screen, then copy once, so dragging does not flicker.
             let back = CreateCompatibleDC(Some(dc));
             let bmp = CreateCompatibleBitmap(dc, dw, dh);
             let old = SelectObject(back, bmp.into());
             let _ = SetViewportOrgEx(back, -d.left, -d.top, None);
             let _ = BitBlt(back, d.left, d.top, dw, dh, Some(f.dimmed.dc), d.left, d.top, SRCCOPY);
-            if let Some(s) = sel {
-                let _ = BitBlt(back, s.left, s.top, s.width(), s.height(), Some(f.image.dc), s.left, s.top, SRCCOPY);
-                draw_selection(hwnd, back, s, f.image.w);
-            }
+            let _ = BitBlt(back, s.left, s.top, s.width(), s.height(), Some(f.image.dc), s.left, s.top, SRCCOPY);
+            draw_selection(hwnd, back, s, f.image.w);
             let _ = SetViewportOrgEx(back, 0, 0, None);
             let _ = BitBlt(dc, d.left, d.top, dw, dh, Some(back), 0, 0, SRCCOPY);
             SelectObject(back, old);

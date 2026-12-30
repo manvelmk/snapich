@@ -19,6 +19,22 @@ fn stats(mut ms: Vec<f64>) -> String {
     )
 }
 
+fn timings(t: &[app::Timing]) -> String {
+    let median = |part: fn(&app::Timing) -> f64| {
+        let mut v: Vec<f64> = t.iter().map(part).collect();
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    format!(
+        "{}\r\n    of which: capture {:.1}, dim {:.1}, paint {:.1}, wait for display {:.1}",
+        stats(t.iter().map(app::Timing::total).collect()),
+        median(|t| t.capture),
+        median(|t| t.dim),
+        median(|t| t.paint),
+        median(|t| t.display),
+    )
+}
+
 /// (private memory, working set) in MB
 fn memory() -> (f64, f64) {
     let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
@@ -48,10 +64,10 @@ fn gpu_line(name: &str, f: impl Fn() -> windows::core::Result<capture::GpuFrame>
     format!("{name}: {}   ({}x{}){note}", stats(times), f.w, f.h)
 }
 
-pub fn run(hwnd: HWND, real_uses: &[f64]) -> String {
+pub fn run(hwnd: HWND, real_uses: &[app::Timing]) -> String {
     let mut r = String::new();
     let (private, working) = memory();
-    let (_, _, w, h) = capture::virtual_screen();
+    let (x, y, w, h) = capture::virtual_screen();
     let _ = writeln!(r, "Snapich {} speed report\r", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(r, "Windows build {}, desktop {w}x{h}\r\n\r", windows_build());
     let _ = writeln!(r, "Idle memory: {private:.1} MB private, {working:.1} MB working set\r\n\r");
@@ -59,7 +75,7 @@ pub fn run(hwnd: HWND, real_uses: &[f64]) -> String {
     let mut shown = Vec::new();
     for _ in 0..ROUNDS {
         match app::show_overlay(hwnd) {
-            Ok(ms) => shown.push(ms),
+            Ok(timing) => shown.push(timing),
             Err(e) => {
                 let _ = writeln!(r, "Selection screen failed: {e}\r");
                 break;
@@ -69,22 +85,34 @@ pub fn run(hwnd: HWND, real_uses: &[f64]) -> String {
         std::thread::sleep(Duration::from_millis(50));
     }
     if !shown.is_empty() {
-        let _ = writeln!(r, "Trigger to selection screen visible: {}\r", stats(shown));
+        let _ = writeln!(r, "Trigger to selection screen visible: {}\r", timings(&shown));
     }
     if !real_uses.is_empty() {
-        let _ = writeln!(r, "Same, from your {} real captures: {}\r", real_uses.len(), stats(real_uses.to_vec()));
+        let _ = writeln!(r, "Same, from your {} real captures: {}\r", real_uses.len(), timings(real_uses));
     }
 
     let _ = writeln!(r, "\r\nCapture methods, picture only:\r");
     let mut times = Vec::new();
     for _ in 0..ROUNDS {
         let t = Instant::now();
-        if capture::gdi(0, 0, w, h).is_ok() {
+        if capture::gdi(x, y, w, h).is_ok() {
             times.push(t.elapsed().as_secs_f64() * 1000.0);
         }
     }
     if !times.is_empty() {
         let _ = writeln!(r, "GDI (in use): {}   ({w}x{h})\r", stats(times));
+    }
+    if let Ok(img) = capture::gdi(x, y, w, h) {
+        let mut times = Vec::new();
+        for _ in 0..ROUNDS {
+            let t = Instant::now();
+            if capture::gdi_into(&img, x, y).is_ok() {
+                times.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        if !times.is_empty() {
+            let _ = writeln!(r, "GDI, memory reused: {}\r", stats(times));
+        }
     }
     let t = Instant::now();
     match capture::Gpu::new() {

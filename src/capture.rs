@@ -102,6 +102,17 @@ pub fn gdi(x: i32, y: i32, w: i32, h: i32) -> Result<Bitmap> {
     }
 }
 
+/// How long the picture takes when the memory for it is already there: the floor for GDI.
+pub fn gdi_into(img: &Bitmap, x: i32, y: i32) -> Result<()> {
+    unsafe {
+        let screen = GetDC(None);
+        let r = BitBlt(img.dc, 0, 0, img.w, img.h, Some(screen), x, y, SRCCOPY);
+        ReleaseDC(None, screen);
+        let _ = GdiFlush();
+        r
+    }
+}
+
 /// A D3D device on the graphics adapter that drives the first active monitor.
 pub struct Gpu {
     device: ID3D11Device,
