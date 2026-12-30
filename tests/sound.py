@@ -1,6 +1,6 @@
 """Finds the flashes and beeps in a video and compares their times.
 
-sound.py beep FILE           writes the beep
+sound.py beep FILE           writes two minutes with a beep at the start of every second
 sound.py VIDEO [RULE ...]    beeps=N: at least N beeps; sync: each beep belongs to a flash;
                              quiet-after=S: nothing can be heard from S seconds on
 """
@@ -9,7 +9,7 @@ import array, math, subprocess, sys, wave
 if sys.argv[1] == "beep":
     with wave.open(sys.argv[2], "wb") as f:
         f.setparams((1, 2, 48000, 0, "NONE", None))
-        f.writeframes(array.array("h", [int(16000 * math.sin(i * math.tau * 1000 / 48000)) for i in range(9600)]).tobytes())
+        f.writeframes(array.array("h", [int(16000 * math.sin(i * math.tau * 1000 / 48000)) for i in range(9600)] + [0] * 38400).tobytes() * 120)
     sys.exit()
 
 import imageio_ffmpeg
@@ -51,8 +51,11 @@ for rule in sys.argv[2:]:
         print("  sound after picture, in ms: " + " ".join(f"{d * 1000:.0f}" for d in late))
         if len(near) < len(beeps) - 1 or not near:
             wrong.append("beeps without a flash")
-        elif not (-0.03 < near[len(near) // 2] < 0.15 and near[-1] - near[0] < 0.08):
+        elif not -0.03 < near[len(near) // 2] < 0.15 or near[-1] - near[0] > 0.08:
             wrong.append("sound and picture are apart")
+        # The beeps are exactly a second apart, so any other distance comes from the recording.
+        steps = [(b - a) * 1000 for a, b in zip(beeps, beeps[1:])]
+        print("  between beeps, in ms: " + " ".join(f"{s:.1f}" for s in steps))
 for w in wrong:
     print("  WRONG: " + w)
 sys.exit(bool(wrong))

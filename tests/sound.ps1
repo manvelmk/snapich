@@ -1,4 +1,4 @@
-# Records a window that flashes and beeps at the same moment, and checks that both come out
+# Records a window that flashes every second while a beep plays every second, and checks that both come out
 # together. Usage: tests/sound.ps1 path\to\snapich.exe output-folder
 param([string]$exe, [string]$out)
 $ErrorActionPreference = 'Stop'
@@ -17,10 +17,13 @@ $scene = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Comman
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $f = New-Object Windows.Forms.Form -Property @{ Text='Flash'; StartPosition='Manual'; Left=150; Top=120; Width=500; Height=360; TopMost=$true; BackColor='Black' }
 $p = New-Object Media.SoundPlayer $env:BEEP; $p.Load()
-$t = New-Object Windows.Forms.Timer -Property @{ Interval=1000 }
-$off = New-Object Windows.Forms.Timer -Property @{ Interval=200 }
-$t.add_Tick({ $f.BackColor = 'White'; $f.Refresh(); $p.Play(); $off.Start() })
-$off.add_Tick({ $off.Stop(); $f.BackColor = 'Black' }); $t.Start()
+$w = New-Object Diagnostics.Stopwatch; $script:was = $false
+$t = New-Object Windows.Forms.Timer -Property @{ Interval=1 }
+$t.add_Tick({
+  if (-not $w.IsRunning) { $p.Play(); $w.Start() }
+  $on = $w.ElapsedMilliseconds % 1000 -lt 200
+  if ($on -ne $script:was) { $script:was = $on; $f.BackColor = if ($on) { 'White' } else { 'Black' }; $f.Refresh() }
+}); $t.Start()
 [Windows.Forms.Application]::Run($f)
 '@
 Start-Sleep 5
@@ -51,7 +54,7 @@ $app.Kill(); Start-Sleep 1
 
 '--- the microphone only'
 Start-App 0 1; Record-Area; Start-Sleep 5; Stop-Recording; Take microphone 5
-Measure-Sync microphone 'beeps=4'
+Measure-Sync microphone 'beeps=4', 'sync'
 $app.Kill(); Start-Sleep 1
 
 '--- both, straight from the command line'
