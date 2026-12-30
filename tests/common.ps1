@@ -22,7 +22,11 @@ function Press([byte[]]$keys) {
   [array]::Reverse($keys); foreach ($k in $keys) { [U]::keybd_event($k, 0, 2, [UIntPtr]::Zero) }
   Start-Sleep -Milliseconds 700
 }
-function Move-To($x, $y) { [void][U]::SetCursorPos($x, $y); [U]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80 }
+# Programs see a real movement, whose length Windows may change. After it, the mouse is put in the exact place.
+function Move-To($x, $y) {
+  [void][U]::SetCursorPos($x, $y); [U]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
+  [void][U]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 60
+}
 function Button($flag) { [U]::mouse_event($flag, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80 }
 function Click($x, $y) { Move-To $x $y; Button 2; Button 4; Start-Sleep -Milliseconds 300 }
 function Bar { $h = [U]::FindWindowW('SnapichBar', [NullString]::Value); if ($h -eq [IntPtr]::Zero) { return $null }; $r = New-Object R; [void][U]::GetWindowRect($h, [ref]$r); $r }

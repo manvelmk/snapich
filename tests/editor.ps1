@@ -66,7 +66,7 @@ Press $capture; Press 0x45
 Move-To ($o.X + 50) ($o.Y + 50); Button 2; Move-To ($o.X + 300) ($o.Y + 200); Move-To ($o.X + 550) ($o.Y + 350); Button 4
 Wait-Editor; $scene.Kill()
 $p = Picture; $w = $p.Width; $h = $p.Height; "  picture is ${w}x$h"
-if ([math]::Abs($w - 500) -gt 1 -or [math]::Abs($h - 300) -gt 1) { $failed += 'wrong size' }
+if ($w -ne 500 -or $h -ne 300) { $failed += 'wrong size' }
 
 '--- box, blur and text'
 Press 0x52; Drag 50 50 200 150
