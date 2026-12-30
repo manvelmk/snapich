@@ -1,7 +1,9 @@
 name: Test
+# This takes about ten minutes, so it runs before a release, when the changes go to main, or when started by hand.
 on:
+  workflow_dispatch:
   push:
-    branches: [main, video]
+    branches: [main]
   pull_request:
 permissions:
   contents: read
