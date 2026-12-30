@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::Duration;
-use windows::core::{w, Result, BOOL, HSTRING, PCWSTR};
+use windows::core::{w, Result, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -67,6 +67,28 @@ pub fn main() {
     }
 }
 
+/// Opening a different Snapich, such as a newer one, takes the place of the one that is running,
+/// which first saves what it is working on. False if it is this same program, or won't close.
+fn replace_other_version() -> bool {
+    unsafe {
+        let Ok(window) = FindWindowW(w!("SnapichWindow"), None) else { return false };
+        let mut id = 0;
+        GetWindowThreadProcessId(window, Some(&mut id));
+        let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+        let Ok(other) = OpenProcess(access, false, id) else { return false };
+        let (mut path, mut len) = ([0u16; 1024], 1024);
+        let known = QueryFullProcessImageNameW(other, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len);
+        let path = String::from_utf16_lossy(&path[..len as usize]);
+        let ours = std::env::current_exe().unwrap_or_default().display().to_string();
+        let closed = known.is_ok()
+            && path.to_lowercase() != ours.to_lowercase()
+            && PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+            && WaitForSingleObject(other, 20_000) == WAIT_OBJECT_0;
+        let _ = CloseHandle(other);
+        closed
+    }
+}
+
 pub fn message(text: &str, icon: MESSAGEBOX_STYLE) {
     unsafe {
         MessageBoxW(None, &HSTRING::from(text), w!("Snapich"), icon);
@@ -80,8 +102,11 @@ fn run() -> Result<()> {
         stay_responsive();
         let _mutex = CreateMutexW(None, false, w!("Local\\SnapichSingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            message("Snapich is already running. Look for its icon near the clock.", MB_ICONINFORMATION);
-            return Ok(());
+            let normal_start = std::env::args().nth(1).is_none_or(|a| a == "--background");
+            if !normal_start || !replace_other_version() {
+                message("Snapich is already running. Look for its icon near the clock.", MB_ICONINFORMATION);
+                return Ok(());
+            }
         }
 
         let instance = GetModuleHandleW(None)?;
@@ -144,7 +169,7 @@ fn run() -> Result<()> {
         add_tray_icon(hwnd);
         match register_hotkeys(hwnd, &settings) {
             Ok(()) if args.iter().any(|a| a == startup::ARGUMENT) => {}
-            Ok(()) => notify(hwnd, &format!("Ready. Press {} to capture.", hotkey_name(settings.select))),
+            Ok(()) => notify(hwnd, &format!("{} is ready. Press {} to capture.", env!("CARGO_PKG_VERSION"), hotkey_name(settings.select))),
             Err(e) => notify(hwnd, &format!("{e} Choose another in Settings, or click the Snapich icon to capture.")),
         }
 
@@ -240,7 +265,7 @@ fn start_recording(hwnd: HWND, target: Target) {
     let recorder = Recorder::start(job, move |event| {
         // The window's thread takes the box back.
         let (msg, data) = match event {
-            Event::Done(r) => (WM_RECORDED, Box::into_raw(Box::new(r.map(|(path, _)| path))) as isize),
+            Event::Done(r) => (WM_RECORDED, Box::into_raw(Box::new(r.map(|(path, stats)| (path, stats.sound_track)))) as isize),
             Event::Problem(p) => (WM_PROBLEM, Box::into_raw(Box::new(p)) as isize),
         };
         unsafe {
@@ -305,16 +330,20 @@ pub fn stop_recording() {
     record_bar::refresh();
 }
 
-fn recording_done(hwnd: HWND, result: std::result::Result<PathBuf, String>) {
+fn recording_done(hwnd: HWND, result: std::result::Result<(PathBuf, bool), String>) {
     if let Some(r) = RECORDING.take() {
         r.recorder.wait();
     }
     record_bar::close();
     match result {
-        Ok(path) => {
+        Ok((path, has_sound)) => {
             let file = library_model::file_drop(&[path.display().to_string()]);
             let _ = output::copy(hwnd, &[(output::CF_HDROP, file)]);
-            notify(hwnd, "Recording saved. Click here to see it in the library.");
+            notify(hwnd, if has_sound {
+                "Recording saved. Click here to see it in the library."
+            } else {
+                "Recording saved, but something went wrong with the sound. Click here to see it in the library."
+            });
         }
         Err(e) => notify(hwnd, &format!("The recording stopped: {e}")),
     }
@@ -380,7 +409,7 @@ let instance = GetModuleHandleW(None).unwrap_or_default();
         d.hIcon = LoadImageW(Some(instance.into()), PCWSTR(1 as *const u16), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
             .map(|h| HICON(h.0))
             .unwrap_or_default();
-        copy_text(&mut d.szTip, "Snapich: click to capture");
+        copy_text(&mut d.szTip, concat!("Snapich ", env!("CARGO_PKG_VERSION"), ": click to capture"));
         let _ = Shell_NotifyIconW(NIM_ADD, &d);
         let _ = DestroyIcon(d.hIcon); // the shell keeps its own copy
     }

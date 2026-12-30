@@ -95,6 +95,7 @@ pub struct Stats {
     /// Milliseconds spent getting and converting pictures, and handing them to the encoder.
     pub capture_ms: f64,
     pub encode_ms: f64,
+    pub sound_track: bool,
     /// Seconds of sound from the computer and from the microphone.
     pub sound: [f64; 2],
     /// How long after it was heard, by the device's own account, sound arrived here. Milliseconds.
@@ -279,6 +280,7 @@ fn record(job: &Job, shared: &Shared, problem: impl Fn(String) + Send + 'static)
     drop(source);
     // Whatever went wrong, keep what there is. If this fails, the next start tries again.
     let saved = save(&mf, work_file, result);
+    stats.sound_track = saved.as_ref().is_ok_and(|sound| *sound);
     match failure {
         None => saved.map(|_| stats),
         Some(e) if saved.is_ok() => {
@@ -293,11 +295,12 @@ pub fn recover(work_file: &Path, result: &Path) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    save(&Mf::start()?, work_file, result)
+    save(&Mf::start()?, work_file, result).map(|_| ())
 }
 
-/// Makes the final file. The work file goes away only once that has worked.
-fn save(mf: &Mf, work_file: &Path, result: &Path) -> Result<()> {
+/// Makes the final file. The work file goes away only once that has worked. Returns whether
+/// there is a sound track.
+fn save(mf: &Mf, work_file: &Path, result: &Path) -> Result<bool> {
     let saved = mf.rewrap(work_file, result);
     if saved.is_err() {
         let _ = std::fs::remove_file(result); // incomplete
@@ -307,7 +310,7 @@ fn save(mf: &Mf, work_file: &Path, result: &Path) -> Result<()> {
     if saved.is_ok() || empty {
         let _ = std::fs::remove_file(work_file);
     }
-    saved.map(|_| ())
+    saved
 }
 
 /// The mouse pointer's shape and position in the picture.

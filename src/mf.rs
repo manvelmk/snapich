@@ -119,8 +119,8 @@ impl Mf {
     }
 
     /// Copies a recording into an ordinary MP4 without encoding it again. Also reads recordings
-    /// that were cut off by a crash. Returns the number of frames.
-    pub fn rewrap(&self, from: &Path, to: &Path) -> Result<u64> {
+    /// that were cut off by a crash. Returns whether there is a sound track.
+    pub fn rewrap(&self, from: &Path, to: &Path) -> Result<bool> {
         unsafe {
             let from = HSTRING::from(from);
             let reader: IMFSourceReader =
@@ -160,7 +160,7 @@ impl Mf {
                 return Err(Error::new(E_FAIL, "the recording has no pictures in it"));
             }
             writer.Finalize()?;
-            Ok(frames)
+            Ok(streams.len() > 1)
         }
     }
 }

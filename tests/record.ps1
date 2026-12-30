@@ -99,6 +99,17 @@ Press $capture; Press 0x56; Press 0x0D; Start-Sleep 3
 [void][U]::PostMessageW([U]::FindWindowW([NullString]::Value, 'Snapich'), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); if (-not $app.WaitForExit(8000)) { $failed += 'the app did not close'; $app.Kill() }
 Take closed 3.5
 
+"--- another version started while one records"
+$copy = "$out\other.exe"; Copy-Item $exe $copy
+$app = Start-Process $exe -PassThru; Start-Sleep 3
+Press $capture; Press 0x56; Press 0x0D; Start-Sleep 3
+$new = Start-Process $copy -PassThru
+if (-not $app.WaitForExit(8000)) { $failed += 'the old version did not close' }
+Start-Sleep 3; if ($new.HasExited) { $failed += 'the new version did not take over' }
+Take replaced 3.5
+$again = Start-Process $copy -PassThru; Start-Sleep 2; $again.Kill()
+if ($new.HasExited) { $failed += 'the same version replaced itself' } else { $new.Kill() }
+
 $scene.Kill()
 if ($failed) { ''; 'FAILED:'; $failed; exit 1 }
 'All recordings are right.'
