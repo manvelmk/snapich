@@ -1,7 +1,9 @@
 # Snapich
 
-Fast, lightweight screen capture for Windows 10 and 11, written in Rust. The whole program is
+Fast, lightweight screen capture for Windows, written in Rust. The whole program is
 under 1 MB and uses no processor time while it waits.
+
+Built for Windows 11. It is written to work on Windows 10 too, but has not been tested there yet.
 
 Press `Ctrl+Alt+S` or click the tray icon. The screen freezes, and then:
 
