@@ -105,6 +105,50 @@ pub fn dim(src: &[u32], dst: &mut [u32]) {
     });
 }
 
+/// The size to record at: even, as video needs, and small enough for every H.264 encoder.
+pub fn video_size(w: i32, h: i32) -> (i32, i32) {
+    let scale = (4096.0 / w as f64).min(2304.0 / h as f64).min(1.0);
+    // Portrait screens are taller than 2304 but have no more pixels than landscape ones.
+    let scale = if h > w { (2304.0 / w as f64).min(4096.0 / h as f64).min(1.0) } else { scale };
+    let even = |v: i32| (((v as f64 * scale) as i32) & !1).max(64);
+    (even(w), even(h))
+}
+
+/// Converts top-down BGRA to NV12, the format video encoders take: full size brightness, then
+/// colour at half size. BT.709, limited range. Both sizes must be even.
+pub fn bgra_to_nv12(bgra: &[u32], w: usize, h: usize, out: &mut Vec<u8>) {
+    out.resize(w * h * 3 / 2, 0);
+    let (luma, chroma) = out.split_at_mut(w * h);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let rows = (h / 2).div_ceil(threads).max(1) * 2; // whole pairs of rows for each thread
+    std::thread::scope(|scope| {
+        let parts = bgra.chunks(rows * w).zip(luma.chunks_mut(rows * w)).zip(chroma.chunks_mut(rows / 2 * w));
+        for ((src, luma), chroma) in parts {
+            scope.spawn(move || nv12_rows(src, w, luma, chroma));
+        }
+    });
+}
+
+fn nv12_rows(src: &[u32], w: usize, luma: &mut [u8], chroma: &mut [u8]) {
+    let split = |p: u32| ((p >> 16 & 255) as i32, (p >> 8 & 255) as i32, (p & 255) as i32);
+    for (y, p) in luma.iter_mut().zip(src) {
+        let (r, g, b) = split(*p);
+        *y = (16 + ((47 * r + 157 * g + 16 * b + 128) >> 8)) as u8;
+    }
+    for (pair, uv) in src.chunks(2 * w).zip(chroma.chunks_mut(w)) {
+        let (top, bottom) = pair.split_at(w);
+        for ((t, b), uv) in top.chunks(2).zip(bottom.chunks(2)).zip(uv.chunks_mut(2)) {
+            let (mut rs, mut gs, mut bs) = (0, 0, 0);
+            for p in [t[0], t[1], b[0], b[1]] {
+                let (r, g, b) = split(p);
+                (rs, gs, bs) = (rs + r, gs + g, bs + b);
+            }
+            uv[0] = (128 + ((-26 * rs - 86 * gs + 112 * bs + 512) >> 10)) as u8;
+            uv[1] = (128 + ((112 * rs - 102 * gs - 10 * bs + 512) >> 10)) as u8;
+        }
+    }
+}
+
 pub fn encode_png(rgb: &[u8], w: i32, h: i32) -> Result<Vec<u8>, png::EncodingError> {
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
@@ -129,6 +173,34 @@ pub fn encode_jpeg(rgb: &[u8], w: i32, h: i32) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_sizes_are_even_and_within_limits() {
+        assert_eq!(video_size(2560, 1600), (2560, 1600));
+        assert_eq!(video_size(301, 151), (300, 150));
+        assert_eq!(video_size(5120, 1440), (4096, 1152));
+        assert_eq!(video_size(1440, 2560), (1440, 2560));
+        assert_eq!(video_size(10, 10), (64, 64));
+    }
+
+    #[test]
+    fn nv12_has_the_standard_colours() {
+        // White, black, red and blue, each filling a 2x2 block, across several thread splits.
+        for h in [2, 4, 14, 34] {
+            let row = [0xffffff, 0xffffff, 0, 0, 0xff0000, 0xff0000, 0x0000ff, 0x0000ff];
+            let src = row.repeat(h);
+            let mut out = Vec::new();
+            bgra_to_nv12(&src, 8, h, &mut out);
+            assert_eq!(out.len(), 8 * h * 3 / 2);
+            for y in 0..h {
+                assert_eq!(out[y * 8..y * 8 + 8], [235, 235, 16, 16, 63, 63, 32, 32]);
+            }
+            for y in 0..h / 2 {
+                let at = 8 * h + y * 8;
+                assert_eq!(out[at..at + 8], [128, 128, 128, 128, 102, 240, 240, 118]);
+            }
+        }
+    }
 
     #[test]
     fn rect_helpers() {

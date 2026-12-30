@@ -1,9 +1,10 @@
 //! The tray icon, the hotkeys and what happens to a finished capture. One hidden window, created
 //! at startup, does all of it and doubles as the selection screen, so showing that is quick.
 
+use crate::recorder::{Recorder, Target};
 use crate::overlay::{self, Picture, Timing};
 use crate::settings::{Format, Hotkey, Settings, ALT, CTRL, SHIFT};
-use crate::{bench, capture, desktop, library, output, pixels, settings_window, startup};
+use crate::{bench, recorder, capture, desktop, library, output, pixels, settings_window, startup};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
@@ -105,6 +106,20 @@ fn run() -> Result<()> {
             SETTINGS.set(Settings::parse(&text));
         }
         let settings = SETTINGS.with_borrow(|s| s.clone());
+        // `snapich.exe --recover broken.mp4 fixed.mp4` saves a recording that was cut off.
+        if args.len() == 4 && args[1] == "--recover" {
+            if let Err(e) = recorder::recover(args[2].as_ref(), args[3].as_ref()) {
+                let _ = std::fs::write(format!("{}.txt", args[3]), format!("{e:?}"));
+            }
+            return Ok(());
+        }
+        // `snapich.exe --record video.mp4 5` records the main screen for five seconds and exits.
+        // With a window title as a fourth word, it records that window.
+        if args.len() >= 4 && args[1] == "--record" {
+            record_and_exit(&args);
+            return Ok(());
+        }
+
         add_tray_icon(hwnd);
         match register_hotkeys(hwnd, &settings) {
             Ok(()) if args.iter().any(|a| a == startup::ARGUMENT) => {}
@@ -142,6 +157,25 @@ fn stay_responsive() {
         let _ = SetProcessInformation(me, ProcessPowerThrottling, (&raw const state).cast(), size);
         let _ = SetPriorityClass(me, ABOVE_NORMAL_PRIORITY_CLASS);
     }
+}
+
+/// Records without any windows of our own, and writes a report next to the video.
+fn record_and_exit(args: &[String]) {
+    let file = PathBuf::from(&args[2]);
+    let target = match args.get(4) {
+        Some(title) => match unsafe { FindWindowW(None, &HSTRING::from(title.as_str())) } {
+            Ok(h) => Target::Window(h.0 as isize),
+            Err(_) => return,
+        },
+        None => Target::Area(desktop::screen_at((0, 0))),
+    };
+    let report = file.with_extension("txt");
+    let recorder = Recorder::start(target, file.with_extension("part.mp4"), file, 30, move |r| {
+        let _ = std::fs::write(report, format!("{r:#?}"));
+    });
+    std::thread::sleep(Duration::from_secs(args[3].parse().unwrap_or(5)));
+    recorder.stop();
+    recorder.wait();
 }
 
 fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {

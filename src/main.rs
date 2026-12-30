@@ -18,9 +18,13 @@ mod images;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
+mod mf;
+#[cfg(windows)]
 mod output;
 #[cfg(windows)]
 mod overlay;
+#[cfg(windows)]
+mod recorder;
 #[cfg(windows)]
 mod settings_window;
 #[cfg(windows)]
