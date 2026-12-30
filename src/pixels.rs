@@ -149,6 +149,29 @@ fn nv12_rows(src: &[u32], w: usize, luma: &mut [u8], chroma: &mut [u8]) {
     }
 }
 
+/// A smaller copy that fits in `room`, as 0x00RRGGBB with its size. Never larger than the original.
+pub fn shrink(rgb: &[u8], w: i32, h: i32, room: (i32, i32)) -> (Vec<u32>, i32, i32) {
+    let scale = (room.0 as f64 / w as f64).min(room.1 as f64 / h as f64).min(1.0);
+    let small = |v: i32| ((v as f64 * scale).round() as usize).max(1);
+    let (w, h, sw, sh) = (w as usize, h as usize, small(w), small(h));
+    let mut out = Vec::with_capacity(sw * sh);
+    for y in 0..sh {
+        let (top, bottom) = (y * h / sh, ((y + 1) * h / sh).max(y * h / sh + 1));
+        for x in 0..sw {
+            let (left, right) = (x * w / sw, ((x + 1) * w / sw).max(x * w / sw + 1));
+            let mut sum = [0u64; 3];
+            for row in top..bottom {
+                for p in rgb[(row * w + left) * 3..(row * w + right) * 3].chunks(3) {
+                    (0..3).for_each(|i| sum[i] += p[i] as u64);
+                }
+            }
+            let [r, g, b] = sum.map(|s| (s / ((right - left) * (bottom - top)) as u64) as u32);
+            out.push(r << 16 | g << 8 | b);
+        }
+    }
+    (out, sw as i32, sh as i32)
+}
+
 pub fn encode_png(rgb: &[u8], w: i32, h: i32) -> Result<Vec<u8>, png::EncodingError> {
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
@@ -241,6 +264,14 @@ mod tests {
         let d = dib_from_rgb(&[1, 2, 3, 4, 5, 6], 1, 2);
         assert_eq!(d.len(), 48);
         assert_eq!(&d[40..], [6, 5, 4, 0, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn shrinking_averages_and_fits() {
+        let rgb = [[200, 0, 0], [100, 0, 0], [0, 40, 0], [0, 0, 60]].concat().repeat(2); // 4 x 2
+        assert_eq!(shrink(&rgb, 4, 2, (2, 9)), (vec![150 << 16, 20 << 8 | 30], 2, 1));
+        assert_eq!(shrink(&rgb, 4, 2, (99, 99)).0[3], 60); // not enlarged
+        assert_eq!(shrink(&vec![7; 3 * 5000], 5000, 1, (240, 150)).0, vec![0x070707; 240]);
     }
 
     #[test]

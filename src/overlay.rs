@@ -9,7 +9,6 @@ use crate::pixels::{self, Rect};
 use crate::record_bar::RED;
 use crate::recorder::Target as Recording;
 use std::cell::{Cell, RefCell};
-use std::time::Instant;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -83,37 +82,12 @@ impl Picture {
     }
 }
 
-/// Milliseconds spent on each part of showing the selection screen.
-#[derive(Clone, Copy)]
-pub struct Timing {
-    pub capture: f64,
-    pub dim: f64,
-    pub find: f64,
-    pub paint: f64,
-    pub display: f64,
-}
-
-impl Timing {
-    pub fn total(&self) -> f64 {
-        self.capture + self.dim + self.find + self.paint + self.display
-    }
-}
-
 /// Freezes the desktop, shows it for selection, and returns once it is on screen.
-pub fn show(hwnd: HWND, video: bool) -> Result<Timing> {
-    let mut last = Instant::now();
-    let mut lap = || {
-        let now = Instant::now();
-        let ms = (now - last).as_secs_f64() * 1000.0;
-        last = now;
-        ms
-    };
+pub fn show(hwnd: HWND, video: bool) -> Result<()> {
     let (x, y, w, h) = capture::virtual_screen();
     let image = capture::gdi(x, y, w, h)?;
-    let capture = lap();
     let mut dimmed = Bitmap::new(w, h)?;
     pixels::dim(image.pixels(), dimmed.pixels_mut());
-    let dim = lap();
 
     // Before our window takes the focus, which closes open menus.
     let windows = desktop::windows(hwnd);
@@ -124,14 +98,11 @@ pub fn show(hwnd: HWND, video: bool) -> Result<Timing> {
     EDIT.set(false);
     DRAG.set(None);
     HOVER.set(target_at((at.0 - x, at.1 - y)));
-    let find = lap();
 
-    let paint;
     unsafe {
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
         let _ = InvalidateRect(Some(hwnd), None, false);
         let _ = UpdateWindow(hwnd); // paints now rather than when idle
-        paint = lap();
         let _ = SetForegroundWindow(hwnd);
         // Windows may refuse to give us keyboard focus, and these have to work regardless.
         for (id, modifiers, key) in KEYS {
@@ -139,7 +110,7 @@ pub fn show(hwnd: HWND, video: bool) -> Result<Timing> {
         }
         let _ = DwmFlush(); // returns once the desktop has been redrawn
     }
-    Ok(Timing { capture, dim, find, paint, display: lap() })
+    Ok(())
 }
 
 const KEYS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 6] = [

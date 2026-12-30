@@ -26,8 +26,8 @@ If the computer or Snapich stops suddenly, the recording is saved at the next st
 
 ## Editing
 
-Press `E` before you capture to open the picture in the editor. You can also double click a picture in
-the library, or choose Edit last capture in the tray menu.
+Click the notification that appears after a capture. You can also press `E` before you capture, double
+click a picture in the library, or choose Edit last capture in the tray menu.
 
 - Crop, rotate and flip.
 - Add text, text bubbles, arrows, lines, boxes, ellipses, drawings, highlights, blur and numbers.

@@ -15,14 +15,6 @@ jobs:
           persist-credentials: false
       - run: cargo test --locked
       - run: cargo build --release --locked
-      # Runs the real program once: it opens the selection screen and times each capture method.
-      - name: Measure speed
-        shell: pwsh
-        run: |
-          $p = Start-Process target\release\snapich.exe -ArgumentList '--measure','report.txt' -PassThru
-          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'snapich did not finish' }
-          Get-Content report.txt
-          if (-not (Select-String -Quiet 'selection screen visible' report.txt)) { throw 'no selection screen' }
       - name: Edit images
         shell: pwsh
         run: tests/editor.ps1 target/release/snapich.exe

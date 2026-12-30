@@ -8,6 +8,7 @@
 - A recording survives a crash or power cut.
 - Edit images: crop, rotate, flip, text, text bubbles, arrows, lines, boxes, ellipses, pen, highlight, blur and numbers.
   Everything you add stays a layer that you can turn and change later, also after saving.
+- After a capture, a small notification shows it. Click it to edit the picture.
 - Videos have a thumbnail and show their length in the library.
 
 ## 0.1.0

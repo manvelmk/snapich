@@ -39,6 +39,27 @@ function Pixel([string]$what, $image, $x, $y, [int[]]$want, [int]$near = 3) {
 function Layers { @(Get-ChildItem "$shots\Editable originals" -Filter *.snapich -ErrorAction Ignore).Count }
 
 $app = Start-Process $exe -PassThru; Start-Sleep 3
+'--- notification after a capture'
+function Notice { $h = [U]::FindWindowW('SnapichNotice', [NullString]::Value); if ($h -ne [IntPtr]::Zero) { $r = New-Object R; [void][U]::GetWindowRect($h, [ref]$r); $r } }
+function Wait-Notice { foreach ($i in 1..40) { $r = Notice; if ($r) { Start-Sleep -Milliseconds 300; return $r }; Start-Sleep -Milliseconds 100 }; $script:failed += 'no notification' }
+Press $capture; Press 0x0D
+$r = Wait-Notice
+if ($r) {
+  "  at $($r.L),$($r.T) to $($r.Right),$($r.B)"
+  $a = 0; [void][U]::GetWindowDisplayAffinity([U]::FindWindowW('SnapichNotice', [NullString]::Value), [ref]$a); "  affinity $a"; if ($a -ne 0x11) { $failed += 'the notification would be in pictures' }
+  # The next picture is taken while the notification is still there, and must be the same.
+  $before = Picture; Press $capture; Press 0x0D; $r = Wait-Notice; $after = Picture; $n = 0
+  foreach ($x in ($r.L + 4)..($r.Right - 4)) { foreach ($y in ($r.T + 4)..($r.B - 4)) { if ($before.GetPixel($x, $y) -ne $after.GetPixel($x, $y)) { $n++ } } }
+  "  $n pixels differ there"; if ($n -gt 500) { $failed += 'the notification is in the next picture' }
+  $newest = (Get-ChildItem $shots -Filter *.png | Sort-Object LastWriteTime | Select-Object -Last 1).Name
+  Click ($r.L + 200) ($r.T + 50); Wait-Editor
+  $title = New-Object Text.StringBuilder 200; [void][U]::GetWindowTextW((Editor), $title, 200); "  editor: $title"
+  if ("$title" -ne "$newest - Snapich editor") { $failed += "the editor shows $title instead of $newest" }
+  if (Notice) { $failed += 'the notification stayed after the click' }
+  Press 0x11, 0x57; if (Editor) { $failed += 'the editor did not close' }
+  Press $capture; Press 0x0D; if (Wait-Notice) { Move-To 20 20; Start-Sleep 7; if (Notice) { $failed += 'the notification did not go away' } }
+}
+
 '--- capture into the editor'
 $o = New-Object P; [void][U]::ClientToScreen([U]::FindWindowW([NullString]::Value, 'Halves'), [ref]$o)
 Press $capture; Press 0x45

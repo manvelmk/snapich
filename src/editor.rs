@@ -194,38 +194,6 @@ pub fn renamed(from: &Path, to: &Path) {
     }
 }
 
-/// How long the editor takes to show a change to an image of this size, in milliseconds:
-/// drawing the layers and shrinking the image to the window.
-pub fn measure_change(w: i32, h: i32) -> Result<(f64, f64)> {
-    let base = vec![0x40_80c0u32; (w * h) as usize];
-    let mut canvas = Bitmap::new(w, h)?;
-    let window = Bitmap::new(w.min(1300), w.min(1300) * h / w)?;
-    let shape = |kind, x: f32, y: f32, width: f32, height: f32| Layer {
-        kind, points: vec![(x, y), (x + width, y + height)], angle: 0.0, pivot: None, color: 0xe53935, size: 12.0, filled: false,
-        hidden: false, text: String::new(), font: String::new(), bold: false, italic: false,
-    };
-    let layers = vec![
-        shape(Kind::Blur, 50.0, 50.0, 400.0, 60.0), shape(Kind::Box, 100.0, 200.0, 900.0, 500.0),
-        shape(Kind::Arrow, 200.0, 600.0, 500.0, -300.0), shape(Kind::Highlight, 300.0, 80.0, 500.0, 50.0),
-    ];
-    let doc = Doc { layers, ..Doc::new(w, h) };
-    let mut best = (f64::MAX, f64::MAX);
-    for _ in 0..5 {
-        let start = std::time::Instant::now();
-        let px = canvas.pixels_mut();
-        px.copy_from_slice(&base);
-        paint::layers(&doc, &mut Canvas { px, w, h }, &letters);
-        let drawn = start.elapsed().as_secs_f64() * 1000.0;
-        unsafe {
-            SetStretchBltMode(window.dc, HALFTONE);
-            StretchBlt(window.dc, 0, 0, window.w, window.h, Some(canvas.dc), 0, 0, w, h, SRCCOPY).ok()?;
-            let _ = GdiFlush();
-        }
-        best = (best.0.min(drawn), best.1.min(start.elapsed().as_secs_f64() * 1000.0 - drawn));
-    }
-    Ok(best)
-}
-
 /// Opens an image, with its layers if it was edited before.
 pub fn open(path: &Path) {
     if window().is_some() {

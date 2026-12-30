@@ -93,8 +93,6 @@ pub struct Stats {
     pub changed: u64,
     pub late: u64,
     /// Milliseconds spent getting and converting pictures, and handing them to the encoder.
-    pub capture_ms: f64,
-    pub encode_ms: f64,
     pub sound_track: bool,
     /// Seconds of sound from the computer and from the microphone.
     pub sound: [f64; 2],
@@ -227,7 +225,6 @@ fn record(job: &Job, shared: &Shared, problem: impl Fn(String) + Send + 'static)
             next = Instant::now();
             continue;
         }
-        let t = Instant::now();
         let new_picture = match source.update(&mut clean) {
             Ok(new) => new,
             Err(e) => {
@@ -242,12 +239,10 @@ fn record(job: &Job, shared: &Shared, problem: impl Fn(String) + Send + 'static)
             pixels::bgra_to_nv12(frame.pixels(), vw as usize, vh as usize, &mut nv12);
             stats.changed += 1;
         }
-        stats.capture_ms += t.elapsed().as_secs_f64() * 1000.0;
 
         // Frames sit on a steady grid. One that comes too late is skipped rather than squeezed in.
         let number = ((clock() - start) / step).max(last + 1);
         stats.late += (number - last - 1) as u64;
-        let t = Instant::now();
         sound.collect(start, i64::MAX);
         let written = writer
             .write(&nv12, number * step, step)
@@ -256,7 +251,6 @@ fn record(job: &Job, shared: &Shared, problem: impl Fn(String) + Send + 'static)
             failure = Some(e); // such as a full disk
             break;
         }
-        stats.encode_ms += t.elapsed().as_secs_f64() * 1000.0;
         stats.frames += 1;
         last = number;
         shared.elapsed.store(((last + 1) * step / 10_000) as u64, Relaxed);

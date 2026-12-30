@@ -33,12 +33,16 @@ fn monitor_at(p: (i32, i32)) -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x: p.0, y: p.1 }, MONITOR_DEFAULTTONEAREST) }
 }
 
-fn monitor_rect(m: HMONITOR) -> Rect {
+fn monitor_info(m: HMONITOR) -> MONITORINFO {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
         let _ = GetMonitorInfoW(m, &mut info);
     }
-    rect(info.rcMonitor)
+    info
+}
+
+fn monitor_rect(m: HMONITOR) -> Rect {
+    rect(monitor_info(m).rcMonitor)
 }
 
 fn monitor_dpi(m: HMONITOR) -> i32 {
@@ -52,6 +56,11 @@ fn monitor_dpi(m: HMONITOR) -> i32 {
 /// The monitor under a desktop point, or the nearest one.
 pub fn screen_at(p: (i32, i32)) -> Rect {
     monitor_rect(monitor_at(p))
+}
+
+/// The same without the taskbar.
+pub fn work_area_at(p: (i32, i32)) -> Rect {
+    rect(monitor_info(monitor_at(p)).rcWork)
 }
 
 pub fn dpi_at(p: (i32, i32)) -> i32 {

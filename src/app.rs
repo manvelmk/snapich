@@ -2,10 +2,11 @@
 //! at startup, does all of it and doubles as the selection screen, so showing that is quick.
 
 use crate::recorder::{Event, Job, Recorder, Target};
-use crate::overlay::{self, Picked, Picture, Timing};
+use crate::notice::Saved;
+use crate::overlay::{self, Picked, Picture};
 use crate::settings::{Format, Hotkey, Settings, ALT, CTRL, SHIFT};
 use crate::{
-    bench, capture, desktop, editor, images, library, library_model, output, pixels, record_bar, recorder, settings_window, startup,
+    capture, desktop, editor, images, library, library_model, notice, output, pixels, record_bar, recorder, settings_window, startup,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -37,12 +38,10 @@ const CMD_LIBRARY: usize = 7;
 const CMD_RECORD: usize = 8;
 const CMD_EDIT: usize = 9;
 const CMD_FOLDER: usize = 2;
-const CMD_MEASURE: usize = 3;
 const CMD_QUIT: usize = 4;
 
 thread_local! {
     static SETTINGS: RefCell<Settings> = RefCell::new(Settings::default());
-    static TIMES: RefCell<Vec<Timing>> = const { RefCell::new(Vec::new()) };
     static SAVES: RefCell<Vec<JoinHandle<()>>> = const { RefCell::new(Vec::new()) };
     static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
@@ -139,16 +138,7 @@ fn run() -> Result<()> {
             size_of::<BOOL>() as u32,
         );
 
-        // `snapich.exe --measure report.txt` writes the report and exits.
         let args: Vec<String> = std::env::args().collect();
-        if args.len() == 3 && args[1] == "--measure" {
-            let report = bench::run(hwnd, &[]);
-            if let Err(e) = std::fs::write(&args[2], report) {
-                message(&format!("Could not write the report: {e}"), MB_ICONERROR);
-            }
-            return Ok(());
-        }
-
         if let Some(text) = settings_file().and_then(|f| std::fs::read_to_string(f).ok()) {
             SETTINGS.set(Settings::parse(&text));
         }
@@ -449,7 +439,6 @@ fn tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, CMD_EDIT, w!("Edit last capture"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_FOLDER, w!("Open captures folder"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Settings"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_MEASURE, w!("Measure speed"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));
         let mut p = POINT::default();
@@ -467,9 +456,9 @@ fn start_capture(hwnd: HWND, video: bool) {
     if overlay::is_open() || settings_window::is_open() {
         return;
     }
-    match overlay::show(hwnd, video) {
-        Ok(timing) => TIMES.with_borrow_mut(|t| t.push(timing)),
-        Err(e) => notify(hwnd, &format!("Could not capture the screen: {e}")),
+    notice::close();
+    if let Err(e) = overlay::show(hwnd, video) {
+        notify(hwnd, &format!("Could not capture the screen: {e}"));
     }
 }
 
@@ -478,35 +467,31 @@ fn capture_full_screen(hwnd: HWND) {
     if overlay::is_open() || settings_window::is_open() {
         return;
     }
+    notice::close();
     let r = desktop::screen_at(desktop::cursor());
     match capture::gdi(r.left, r.top, r.width(), r.height()) {
-        Ok(img) => {
-            if deliver(hwnd, Picture::crop(&img, r.offset(-r.left, -r.top)), false) {
-                notify(hwnd, "Full screen captured and copied."); // nothing else shows that it worked
-            }
-        }
+        Ok(img) => deliver(hwnd, Picture::crop(&img, r.offset(-r.left, -r.top)), false),
         Err(e) => notify(hwnd, &format!("Could not capture the screen: {e}")),
     }
 }
 
 fn picked(hwnd: HWND, choice: Option<Picked>) {
     match choice {
-        Some(Picked::Picture(p)) => _ = deliver(hwnd, p, overlay::wants_edit()),
+        Some(Picked::Picture(p)) => deliver(hwnd, p, overlay::wants_edit()),
         Some(Picked::Video(target)) => start_recording(hwnd, target),
         None => {}
     }
 }
 
-/// Copies a picture to the clipboard and saves it in the background.
-/// Returns whether it was copied; a failure has then already been reported.
-fn deliver(hwnd: HWND, Picture { rgb, w, h }: Picture, edit: bool) -> bool {
+/// Copies a picture to the clipboard and saves it in the background, which ends in `WM_SAVED`.
+fn deliver(hwnd: HWND, Picture { rgb, w, h }: Picture, edit: bool) {
     let copied = output::copy(hwnd, &[(output::CF_DIB, pixels::dib_from_rgb(&rgb, w, h))]);
     if let Err(e) = &copied {
         notify(hwnd, &format!("Could not copy to the clipboard: {e}"));
     }
     let name = format!("Snapich {}", output::timestamp());
     let settings = SETTINGS.with_borrow(|s| s.clone());
-    let target = hwnd.0 as isize;
+    let (target, copied) = (hwnd.0 as isize, copied.is_ok());
     let save = std::thread::spawn(move || {
         // JPEG has a size limit that a very wide desktop can exceed; PNG does not.
         let jpeg = (settings.format == Format::Jpeg).then(|| pixels::encode_jpeg(&rgb, w, h).ok()).flatten();
@@ -518,8 +503,10 @@ fn deliver(hwnd: HWND, Picture { rgb, w, h }: Picture, edit: bool) -> bool {
             output::save(&output::captures_dir(&settings.folder)?, &name, format.extension(), &bytes)
         });
         let (msg, lp) = match result {
-            Ok(path) if edit => (WM_SAVED, Box::into_raw(Box::new(path)) as isize),
-            Ok(_) => (WM_SAVED, 0),
+            Ok(path) => {
+                let small = pixels::shrink(&rgb, w, h, notice::PICTURE);
+                (WM_SAVED, Box::into_raw(Box::new(Saved { path, edit, copied, small })) as isize)
+            }
             Err(e) => (WM_SAVE_FAILED, Box::into_raw(Box::new(e.to_string())) as isize),
         };
         unsafe {
@@ -530,7 +517,6 @@ fn deliver(hwnd: HWND, Picture { rgb, w, h }: Picture, edit: bool) -> bool {
         s.retain(|t| !t.is_finished());
         s.push(save);
     });
-    copied.is_ok()
 }
 
 fn settings_file() -> Option<PathBuf> {
@@ -674,17 +660,6 @@ fn command(hwnd: HWND, id: usize) {
             Ok(dir) => open_path(&dir),
             Err(e) => notify(hwnd, &format!("Could not open the captures folder: {e}")),
         },
-        CMD_MEASURE => {
-            let report = bench::run(hwnd, &TIMES.with_borrow(|t| t.clone()));
-            let saved = captures_dir().and_then(|d| {
-                let path = d.join("speed report.txt");
-                std::fs::write(&path, report).map(|_| path)
-            });
-            match saved {
-                Ok(path) => open_path(&path),
-                Err(e) => notify(hwnd, &format!("Could not save the speed report: {e}")),
-            }
-        }
         CMD_EDIT => editor::open_newest(),
         CMD_QUIT if !editor::close() => {}
         CMD_QUIT => {
@@ -730,8 +705,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         WM_SAVED => {
             library::changed();
-            if lp.0 != 0 {
-                editor::open(&unsafe { Box::from_raw(lp.0 as *mut PathBuf) });
+            let saved = unsafe { Box::from_raw(lp.0 as *mut Saved) };
+            if saved.edit {
+                editor::open(&saved.path);
+            } else if !overlay::is_open() {
+                let _ = notice::show(*saved); // only extra: the capture itself is safe
             }
         }
         WM_PROBLEM => notify(hwnd, &unsafe { Box::from_raw(lp.0 as *mut String) }),

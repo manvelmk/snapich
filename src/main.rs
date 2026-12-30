@@ -18,8 +18,6 @@ mod app;
 #[cfg(windows)]
 mod audio;
 #[cfg(windows)]
-mod bench;
-#[cfg(windows)]
 mod capture;
 #[cfg(windows)]
 mod desktop;
@@ -31,6 +29,8 @@ mod images;
 mod library;
 #[cfg(windows)]
 mod mf;
+#[cfg(windows)]
+mod notice;
 #[cfg(windows)]
 mod output;
 #[cfg(windows)]
