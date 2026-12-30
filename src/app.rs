@@ -1,7 +1,7 @@
 //! The tray icon, the hotkeys and what happens to a finished capture. One hidden window, created
 //! at startup, does all of it and doubles as the selection screen, so showing that is quick.
 
-use crate::recorder::{Recorder, Target};
+use crate::recorder::{Event, Job, Recorder, Target};
 use crate::overlay::{self, Picked, Picture, Timing};
 use crate::settings::{Format, Hotkey, Settings, ALT, CTRL, SHIFT};
 use crate::{
@@ -27,6 +27,7 @@ const WM_SAVE_FAILED: u32 = WM_APP + 2;
 const WM_SAVED: u32 = WM_APP + 3;
 const WM_RECORDED: u32 = WM_APP + 4;
 const WM_RECOVERED: u32 = WM_APP + 5;
+const WM_PROBLEM: u32 = WM_APP + 6;
 const HOTKEY_CAPTURE: i32 = 1;
 const HOTKEY_FULL_SCREEN: i32 = 2;
 const CMD_CAPTURE: usize = 1;
@@ -227,20 +228,25 @@ fn start_recording(hwnd: HWND, target: Target) {
     if let Err(e) = record_bar::open(screen_or_window, outline) {
         return notify(hwnd, &format!("Could not start recording: {e}"));
     }
-    let fps = SETTINGS.with_borrow(|s| s.fps);
+    let (fps, sound) = SETTINGS.with_borrow(|s| (s.fps, s.sound));
     let to = hwnd.0 as isize;
-    let recorder = Recorder::start(
+    let job = Job {
         target,
-        output::free_path(&work, &name, "mp4"),
-        output::free_path(&dir, &name, "mp4"),
+        work_file: output::free_path(&work, &name, "mp4"),
+        result: output::free_path(&dir, &name, "mp4"),
         fps,
-        move |result| {
-            let result = Box::into_raw(Box::new(result.map(|(path, _)| path)));
-            unsafe {
-                let _ = PostMessageW(Some(HWND(to as *mut _)), WM_RECORDED, WPARAM(0), LPARAM(result as isize));
-            }
-        },
-    );
+        sound,
+    };
+    let recorder = Recorder::start(job, move |event| {
+        // The window's thread takes the box back.
+        let (msg, data) = match event {
+            Event::Done(r) => (WM_RECORDED, Box::into_raw(Box::new(r.map(|(path, _)| path))) as isize),
+            Event::Problem(p) => (WM_PROBLEM, Box::into_raw(Box::new(p)) as isize),
+        };
+        unsafe {
+            let _ = PostMessageW(Some(HWND(to as *mut _)), msg, WPARAM(0), LPARAM(data));
+        }
+    });
     RECORDING.set(Some(Recording { recorder, paused: false, stopping: false }));
 }
 
@@ -261,6 +267,29 @@ pub fn pause_or_resume() {
         if let Some(r) = r {
             r.paused = !r.paused;
             r.recorder.pause(r.paused);
+        }
+    });
+    record_bar::refresh();
+}
+
+/// Whether the computer's sound or the microphone is recorded.
+pub fn records(track: usize) -> bool {
+    SETTINGS.with_borrow(|s| s.sound[track])
+}
+
+/// Turns the computer's sound or the microphone on or off, now and for later recordings.
+pub fn switch_sound(track: usize) {
+    SETTINGS.with_borrow_mut(|s| {
+        s.sound[track] = !s.sound[track];
+        let _ = store(s); // if that fails, it still counts until the app closes
+    });
+    apply_sound();
+}
+
+fn apply_sound() {
+    RECORDING.with_borrow(|r| {
+        if let Some(r) = r {
+            SETTINGS.with_borrow(|s| r.recorder.switch_sound(s.sound));
         }
     });
     record_bar::refresh();
@@ -293,18 +322,32 @@ fn recording_done(hwnd: HWND, result: std::result::Result<PathBuf, String>) {
 }
 
 /// Records without any windows of our own, and writes a report next to the video.
+/// A fifth word "mic" adds the microphone.
 fn record_and_exit(args: &[String]) {
     let file = PathBuf::from(&args[2]);
     let target = match args.get(4) {
-        Some(title) => match unsafe { FindWindowW(None, &HSTRING::from(title.as_str())) } {
+        Some(title) if !title.is_empty() => match unsafe { FindWindowW(None, &HSTRING::from(title.as_str())) } {
             Ok(h) => Target::Window(h.0 as isize),
             Err(_) => return,
         },
-        None => Target::Area(desktop::screen_at((0, 0))),
+        _ => Target::Area(desktop::screen_at((0, 0))),
     };
     let report = file.with_extension("txt");
-    let recorder = Recorder::start(target, file.with_extension("part.mp4"), file, 30, move |r| {
-        let _ = std::fs::write(report, format!("{r:#?}"));
+    let job = Job {
+        target,
+        work_file: file.with_extension("part.mp4"),
+        result: file,
+        fps: 30,
+        sound: [true, args.get(5).is_some_and(|a| a == "mic")],
+    };
+    let recorder = Recorder::start(job, move |event| {
+        use std::io::Write;
+        let line = match event {
+            Event::Problem(p) => format!("Problem: {p}\n"),
+            Event::Done(r) => format!("{r:#?}\n"),
+        };
+        let report = std::fs::OpenOptions::new().create(true).append(true).open(&report);
+        let _ = report.map(|mut f| f.write_all(line.as_bytes()));
     });
     std::thread::sleep(Duration::from_secs(args[3].parse().unwrap_or(5)));
     recorder.stop();
@@ -504,6 +547,12 @@ fn register_hotkeys(hwnd: HWND, s: &Settings) -> std::result::Result<(), String>
     result
 }
 
+fn store(settings: &Settings) -> std::result::Result<(), String> {
+    let file = settings_file().ok_or("there is no settings folder")?;
+    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(file, settings.to_text()).map_err(|e| e.to_string())
+}
+
 /// Checks, applies and stores new settings. On failure nothing changes.
 pub fn change_settings(hwnd: HWND, new: Settings) -> std::result::Result<(), String> {
     for h in [new.select, new.full_screen] {
@@ -515,18 +564,14 @@ pub fn change_settings(hwnd: HWND, new: Settings) -> std::result::Result<(), Str
         return Err("The two hotkeys need to be different.".into());
     }
     output::captures_dir(&new.folder).map_err(|e| format!("That folder can't be used: {e}"))?;
-    let store = || {
-        let file = settings_file().ok_or("there is no settings folder")?;
-        std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-        std::fs::write(file, new.to_text()).map_err(|e| e.to_string())
-    };
     if let Err(e) = register_hotkeys(hwnd, &new)
-        .and_then(|_| store().map_err(|e| format!("Could not save the settings: {e}")))
+        .and_then(|_| store(&new).map_err(|e| format!("Could not save the settings: {e}")))
     {
         unregister_hotkeys(hwnd); // the window is still open
         return Err(e);
     }
     SETTINGS.set(new);
+    apply_sound();
     library::changed(); // the folder may be a different one
     Ok(())
 }
@@ -625,6 +670,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             HOTKEY_CAPTURE => start_capture(hwnd, false),
             HOTKEY_FULL_SCREEN => capture_full_screen(hwnd),
             overlay::HOTKEY_VIDEO => overlay::toggle_video(hwnd),
+            overlay::HOTKEY_MICROPHONE => overlay::toggle_microphone(hwnd),
             overlay::HOTKEY_CANCEL => overlay::hide(hwnd),
             overlay::HOTKEY_SCREEN => picked(hwnd, overlay::pick_screen(hwnd)),
             overlay::HOTKEY_ALL => picked(hwnd, overlay::pick_all(hwnd)),
@@ -642,6 +688,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             notify(hwnd, &format!("The capture was not saved: {text}"));
         }
         WM_SAVED => library::changed(),
+        WM_PROBLEM => notify(hwnd, &unsafe { Box::from_raw(lp.0 as *mut String) }),
         WM_RECORDED => recording_done(hwnd, *unsafe { Box::from_raw(lp.0 as *mut _) }),
         WM_RECOVERED => {
             library::changed();

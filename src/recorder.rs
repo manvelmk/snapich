@@ -1,10 +1,13 @@
 //! Recording part of the desktop, or one window, to a video file on its own thread.
 
+use crate::audio::{Listener, Packet};
 use crate::capture::{self, Bitmap};
 use crate::mf::{Mf, VideoWriter, SECOND};
+use crate::mixer::{Mixer, RATE};
 use crate::pixels::{self, Rect};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -21,6 +24,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -36,8 +40,38 @@ pub enum Target {
     Window(isize),
 }
 
+/// Everything a recording needs to know at the start.
+pub struct Job {
+    pub target: Target,
+    /// Where the recording is kept until it is complete.
+    pub work_file: PathBuf,
+    pub result: PathBuf,
+    pub fps: u32,
+    /// Whether to record the computer's sound and the microphone. Both can change later.
+    pub sound: [bool; 2],
+}
+
+/// What a recording has to say, from other threads.
+pub enum Event {
+    /// Sound is missing. The recording goes on without it.
+    Problem(String),
+    Done(std::result::Result<(PathBuf, Stats), String>),
+}
+
+/// The time in units of 100 nanoseconds, on the clock that sound devices use too.
+pub fn clock() -> i64 {
+    let (mut now, mut per_second) = (0, 1);
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut now);
+        let _ = QueryPerformanceFrequency(&mut per_second);
+    }
+    (now as i128 * SECOND as i128 / per_second as i128) as i64
+}
+
 #[derive(Default)]
 struct Shared {
+    /// The switches for the computer's sound and the microphone.
+    sound: Arc<[AtomicBool; 2]>,
     stop: AtomicBool,
     paused: AtomicBool,
     /// Milliseconds recorded so far.
@@ -61,22 +95,23 @@ pub struct Stats {
     /// Milliseconds spent getting and converting pictures, and handing them to the encoder.
     pub capture_ms: f64,
     pub encode_ms: f64,
+    /// Seconds of sound from the computer and from the microphone.
+    pub sound: [f64; 2],
 }
 
 impl Recorder {
-    /// Starts recording. `done` runs on the recording thread at the end, however it ends.
-    pub fn start(
-        target: Target,
-        work_file: PathBuf,
-        result: PathBuf,
-        fps: u32,
-        done: impl FnOnce(std::result::Result<(PathBuf, Stats), String>) + Send + 'static,
-    ) -> Recorder {
+    /// Starts recording. `Event::Done` comes at the end, however it ends.
+    pub fn start(job: Job, tell: impl Fn(Event) + Send + Sync + 'static) -> Recorder {
+        let tell = Arc::new(tell);
         let shared = Arc::new(Shared::default());
         let theirs = shared.clone();
+        for (switch, on) in shared.sound.iter().zip(job.sound) {
+            switch.store(on, Relaxed);
+        }
         let thread = std::thread::spawn(move || {
-            let r = record(target, &work_file, &result, fps, &theirs);
-            done(r.map(|stats| (result, stats)).map_err(|e| e.message().to_string()));
+            let teller = tell.clone();
+            let r = record(&job, &theirs, move |p| teller(Event::Problem(p)));
+            tell(Event::Done(r.map(|stats| (job.result, stats)).map_err(|e| e.message().to_string())));
         });
         Recorder { shared, thread }
     }
@@ -86,6 +121,12 @@ impl Recorder {
     pub fn pause(&self, on: bool) {
         self.shared.paused.store(on, Relaxed);
     }
+    /// Turns the computer's sound and the microphone on or off.
+    pub fn switch_sound(&self, sound: [bool; 2]) {
+        for (switch, on) in self.shared.sound.iter().zip(sound) {
+            switch.store(on, Relaxed);
+        }
+    }
     pub fn elapsed(&self) -> Duration {
         Duration::from_millis(self.shared.elapsed.load(Relaxed))
     }
@@ -94,7 +135,47 @@ impl Recorder {
     }
 }
 
-fn record(target: Target, work_file: &Path, result: &Path, fps: u32, shared: &Shared) -> Result<Stats> {
+/// Places sound on the video's clock and writes it, a little behind the picture so that sound
+/// which arrives late still finds its place.
+struct Sound {
+    mixer: Mixer,
+    packets: Receiver<Packet>,
+    _listener: Listener,
+    /// Sound from before this frame belongs to a pause.
+    from: i64,
+    heard: [i64; 2],
+}
+
+const SOUND_DELAY: i64 = SECOND / 4;
+
+impl Sound {
+    fn start(shared: &Shared, problem: impl Fn(String) + Send + 'static) -> Sound {
+        let (sender, packets) = channel();
+        let listener = Listener::start(shared.sound.clone(), sender, problem);
+        Sound { mixer: Mixer::default(), packets, _listener: listener, from: 0, heard: [0; 2] }
+    }
+    /// Takes in what was heard since the last call. `start` is when the video began, moved by
+    /// the pauses, and `until` the frame where a pause began.
+    fn collect(&mut self, start: i64, until: i64) {
+        while let Ok(p) = self.packets.try_recv() {
+            self.heard[p.track] += p.sound.len() as i64;
+            self.mixer.add(p.track, frames(p.time - start), &p.sound, self.from, until);
+        }
+    }
+    fn write(&mut self, writer: &VideoWriter, until: i64) -> Result<()> {
+        let (at, sound) = self.mixer.mix(until);
+        writer.write_sound(at, &sound)
+    }
+}
+
+/// How many frames of sound fit in a time.
+fn frames(time: i64) -> i64 {
+    (time * RATE).div_euclid(SECOND)
+}
+
+fn record(job: &Job, shared: &Shared, problem: impl Fn(String) + Send + 'static) -> Result<Stats> {
+    let Job { target, work_file, result, fps, .. } = job;
+    let (target, fps) = (*target, *fps);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -118,21 +199,25 @@ fn record(target: Target, work_file: &Path, result: &Path, fps: u32, shared: &Sh
     while !source.update(&mut clean)? && wait.elapsed() < Duration::from_millis(300) {
         std::thread::sleep(Duration::from_millis(5));
     }
+    let mut sound = Sound::start(shared, problem);
     let mut nv12 = Vec::new();
     let mut pointer = None;
     let step = SECOND / fps as i64;
     let tick = Duration::from_secs(1) / fps;
-    let (mut start, mut next) = (Instant::now(), Instant::now());
+    let (mut start, mut next) = (clock(), Instant::now());
     let mut last = -1i64; // number of the last frame written
     let mut failure = None;
 
     while !shared.stop.load(Relaxed) && source.is_alive() {
         if shared.paused.load(Relaxed) {
-            let began = Instant::now();
+            // The video continues where its last frame ended, as if there had been no pause.
+            let at = (last + 1) * step;
             while shared.paused.load(Relaxed) && !shared.stop.load(Relaxed) {
                 std::thread::sleep(Duration::from_millis(20));
+                sound.collect(start, frames(at));
             }
-            start += began.elapsed(); // the pause does not exist in the video
+            start = clock() - at;
+            sound.from = frames(at);
             next = Instant::now();
             continue;
         }
@@ -154,10 +239,14 @@ fn record(target: Target, work_file: &Path, result: &Path, fps: u32, shared: &Sh
         stats.capture_ms += t.elapsed().as_secs_f64() * 1000.0;
 
         // Frames sit on a steady grid. One that comes too late is skipped rather than squeezed in.
-        let number = (start.elapsed().as_nanos() as i64 / 100 / step).max(last + 1);
+        let number = ((clock() - start) / step).max(last + 1);
         stats.late += (number - last - 1) as u64;
         let t = Instant::now();
-        if let Err(e) = writer.write(&nv12, number * step, step) {
+        sound.collect(start, i64::MAX);
+        let written = writer
+            .write(&nv12, number * step, step)
+            .and_then(|_| sound.write(&writer, frames(number * step - SOUND_DELAY)));
+        if let Err(e) = written {
             failure = Some(e); // such as a full disk
             break;
         }
@@ -172,7 +261,15 @@ fn record(target: Target, work_file: &Path, result: &Path, fps: u32, shared: &Sh
             None => next = Instant::now(),
         }
     }
-    let failure = failure.or(writer.finish().err());
+    // The last bit of sound is still on its way.
+    let end = frames((last + 1) * step);
+    if !shared.paused.load(Relaxed) {
+        std::thread::sleep(Duration::from_millis(60));
+        sound.collect(start, end);
+    }
+    let failure = failure.or(sound.write(&writer, end).err()).or(writer.finish().err());
+    stats.sound = sound.heard.map(|n| n as f64 / RATE as f64);
+    drop(sound);
     drop(source);
     // Whatever went wrong, keep what there is. If this fails, the next start tries again.
     let saved = save(&mf, work_file, result);

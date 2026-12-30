@@ -74,6 +74,8 @@ pub struct Settings {
     pub format: Format,
     /// Frames per second for video.
     pub fps: u32,
+    /// Whether recordings have the computer's sound and the microphone.
+    pub sound: [bool; 2],
 }
 
 impl Default for Settings {
@@ -84,6 +86,7 @@ impl Default for Settings {
             folder: String::new(),
             format: Format::Png,
             fps: 30,
+            sound: [true, false],
         }
     }
 }
@@ -99,6 +102,8 @@ impl Settings {
                 "full_screen_hotkey" => s.full_screen = hotkey.unwrap_or(s.full_screen),
                 "folder" => s.folder = value.trim().into(),
                 "format" if value.trim() == "jpg" => s.format = Format::Jpeg,
+                "sound" => s.sound[0] = value.trim() != "0",
+                "microphone" => s.sound[1] = value.trim() == "1",
                 "fps" if value.trim() == "60" => s.fps = 60,
                 _ => {}
             }
@@ -107,12 +112,14 @@ impl Settings {
     }
     pub fn to_text(&self) -> String {
         format!(
-            "select_hotkey={}\r\nfull_screen_hotkey={}\r\nfolder={}\r\nformat={}\r\nfps={}\r\n",
+            "select_hotkey={}\r\nfull_screen_hotkey={}\r\nfolder={}\r\nformat={}\r\nfps={}\r\nsound={}\r\nmicrophone={}\r\n",
             self.select.0,
             self.full_screen.0,
             self.folder,
             self.format.extension(),
-            self.fps
+            self.fps,
+            self.sound[0] as u8,
+            self.sound[1] as u8
         )
     }
 }
@@ -129,6 +136,7 @@ mod tests {
             folder: "D:\\Shots = mine".into(),
             format: Format::Jpeg,
             fps: 60,
+            sound: [false, true],
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
         assert_eq!(Settings::parse(&Settings::default().to_text()), Settings::default());
@@ -137,7 +145,7 @@ mod tests {
     #[test]
     fn damaged_settings_fall_back_to_defaults() {
         let unsafe_key = b'S' as u16;
-        let text = format!("junk\nselect_hotkey={unsafe_key}\nfull_screen_hotkey=x\nformat=bmp\nfps=7");
+        let text = format!("junk\nselect_hotkey={unsafe_key}\nfull_screen_hotkey=x\nformat=bmp\nfps=7\nmicrophone=yes");
         assert_eq!(Settings::parse(&text), Settings::default());
     }
 

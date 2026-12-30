@@ -22,6 +22,7 @@ $t.add_Tick({ $l.Text = '{0:N2}' -f $w.Elapsed.TotalSeconds }); $t.Start()
 '@
 Start-Sleep 6
 
+. $PSScriptRoot/common.ps1
 $failed = @()
 function Check([string]$name, [double]$seconds) {
   $file = "$out\$name.mp4"
@@ -61,42 +62,12 @@ function Near([string]$what, $got, $want) {
   }
 }
 Add-Type -AssemblyName System.Drawing
-Add-Type @"
-using System; using System.Runtime.InteropServices;
-public struct R { public int L, T, Right, B; } public struct P { public int X, Y; }
-public static class U {
-  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);
-  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(P p);
-  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
-  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
-  [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr h, out uint a);
-}
-"@
 $bars = '255,0,0', '0,255,0', '0,0,255', '255,255,255', '0,0,0'
 $o = New-Object P; [void][U]::ClientToScreen([U]::FindWindowW([NullString]::Value, 'Scene'), [ref]$o)
 $onScreen = 0..4 | ForEach-Object { , @(($o.X + 45 + 95 * $_), ($o.Y + 210)) }
 Near 'screen colours' (Colours "$out\screen.mp4" $onScreen) $bars
 
 # Now the app itself, used with the keyboard and mouse.
-function Press([byte[]]$keys) {
-  foreach ($k in $keys) { [U]::keybd_event($k, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30 }
-  [array]::Reverse($keys); foreach ($k in $keys) { [U]::keybd_event($k, 0, 2, [UIntPtr]::Zero) }
-  Start-Sleep -Milliseconds 700
-}
-function Move-To($x, $y) { [void][U]::SetCursorPos($x, $y); [U]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80 }
-function Button($flag) { [U]::mouse_event($flag, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80 }
-function Click($x, $y) { Move-To $x $y; Button 2; Button 4; Start-Sleep -Milliseconds 300 }
-function Bar { $h = [U]::FindWindowW('SnapichBar', [NullString]::Value); if ($h -eq [IntPtr]::Zero) { return $null }; $r = New-Object R; [void][U]::GetWindowRect($h, [ref]$r); $r }
-$shots = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Snapich'
-$capture = 0x11, 0x12, 0x53 # Ctrl+Alt+S
-function Newest { Get-ChildItem $shots -Filter *.mp4 | Sort-Object LastWriteTime | Select-Object -Last 1 }
-function Wait-Saved { foreach ($i in 1..40) { if (-not (Bar)) { return }; Start-Sleep -Milliseconds 250 }; $script:failed += 'the bar did not go away' }
-function Take([string]$name, [double]$seconds) { $f = Newest; if ($f) { Move-Item $f.FullName "$out\$name.mp4" }; Check $name $seconds }
-
 $app = Start-Process $exe -PassThru; Start-Sleep 3
 '--- area, with a pause'
 Press $capture; Press 0x56
@@ -105,9 +76,9 @@ Start-Sleep 3
 $r = Bar; if (-not $r) { $failed += 'no recording bar' } else {
   "  bar at $($r.L),$($r.T) to $($r.Right),$($r.B)"
   foreach ($c in 'SnapichBar', 'SnapichOutline') { $a = 0; [void][U]::GetWindowDisplayAffinity([U]::FindWindowW($c, [NullString]::Value), [ref]$a); "  $c affinity $a"; if ($a -ne 0x11) { $failed += "$c would be recorded" } }
-  $q = New-Object P; $q.X = $r.L + 120; $q.Y = $r.T + 20
+  $q = New-Object P; $q.X = $r.Right - 120; $q.Y = $r.T + 20
   if ([U]::WindowFromPoint($q) -ne [U]::FindWindowW('SnapichBar', [NullString]::Value)) { $failed += 'the bar is covered' }
-  Click ($r.L + 120) ($r.T + 20); Start-Sleep 3; Click ($r.L + 120) ($r.T + 20); Start-Sleep 2
+  Click ($r.Right - 120) ($r.T + 20); Start-Sleep 3; Click ($r.Right - 120) ($r.T + 20); Start-Sleep 2
   Click ($r.Right - 40) ($r.T + 20)
 }
 Wait-Saved; Take area 5.5

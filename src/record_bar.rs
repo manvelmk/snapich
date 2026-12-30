@@ -2,6 +2,7 @@
 //! around the recorded area. Both are left out of recordings and screenshots.
 
 use crate::app::{self, Progress};
+use crate::audio::{MICROPHONE, SYSTEM};
 use crate::desktop;
 use crate::overlay::{draw_text, text_width, BACKGROUND};
 use crate::pixels::Rect;
@@ -20,8 +21,35 @@ const EDGE: i32 = 3;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Button {
+    Sound,
+    Microphone,
     Pause,
     Stop,
+}
+
+const BUTTONS: [Button; 4] = [Button::Sound, Button::Microphone, Button::Pause, Button::Stop];
+
+impl Button {
+    fn text(self) -> &'static str {
+        match self {
+            Button::Sound if app::records(SYSTEM) => "Sound on",
+            Button::Sound => "Sound off",
+            Button::Microphone if app::records(MICROPHONE) => "Mic on",
+            Button::Microphone => "Mic off",
+            Button::Pause if matches!(app::progress(), Progress::Paused(_)) => "Resume",
+            Button::Pause => "Pause",
+            Button::Stop => "Stop",
+        }
+    }
+    /// Wide enough for every text the button can have.
+    fn width(self) -> i32 {
+        let longest = match self {
+            Button::Sound => "Sound off",
+            Button::Microphone => "Mic off",
+            Button::Pause | Button::Stop => "Resume",
+        };
+        text_width(longest, DPI.get())
+    }
 }
 
 thread_local! {
@@ -139,21 +167,18 @@ fn px(v: i32) -> i32 {
     v * DPI.get() / 96
 }
 
-fn button_width() -> i32 {
-    text_width("Resume", DPI.get())
-}
-
 fn width() -> i32 {
-    px(98) + 2 * button_width() + px(18)
+    button_rect(Button::Stop).right + px(12)
 }
 
 fn button_rect(b: Button) -> Rect {
-    let left = px(98) + if b == Button::Stop { button_width() + px(6) } else { 0 };
-    Rect { left, top: px(7), right: left + button_width(), bottom: px(33) }
+    let before = BUTTONS.into_iter().take_while(|other| *other != b);
+    let left = px(98) + before.map(|b| b.width() + px(6)).sum::<i32>();
+    Rect { left, top: px(7), right: left + b.width(), bottom: px(33) }
 }
 
 fn button_at(p: (i32, i32)) -> Option<Button> {
-    [Button::Pause, Button::Stop].into_iter().find(|b| button_rect(*b).contains(p))
+    BUTTONS.into_iter().find(|b| button_rect(*b).contains(p))
 }
 
 fn paint(hwnd: HWND) {
@@ -194,9 +219,15 @@ fn paint(hwnd: HWND) {
             SelectObject(back, p);
             let _ = DeleteObject(dot.into());
             draw_text(back, Rect { left: px(28), top: 0, right: px(96), bottom: h }, DPI.get(), &text, None);
-            for (b, text) in [(Button::Pause, if paused { "Resume" } else { "Pause" }), (Button::Stop, "Stop")] {
-                let color = if HOVER.get() == Some(b) { COLORREF(0x0060_6060) } else { COLORREF(0x0040_4040) };
-                draw_text(back, button_rect(b), DPI.get(), text, Some(color));
+            for b in BUTTONS {
+                let on = b == Button::Sound && app::records(SYSTEM) || b == Button::Microphone && app::records(MICROPHONE);
+                let color = match (HOVER.get() == Some(b), on) {
+                    (false, false) => 0x0040_4040,
+                    (true, false) => 0x0060_6060,
+                    (false, true) => 0x0050_7828, // green: this is being recorded
+                    (true, true) => 0x0064_9632,
+                };
+                draw_text(back, button_rect(b), DPI.get(), b.text(), Some(COLORREF(color)));
             }
         }
         let _ = BitBlt(dc, 0, 0, w, h, Some(back), 0, 0, SRCCOPY);
@@ -250,6 +281,8 @@ extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_MOUSEMOVE => hover(hwnd, button_at(point(lp))),
         WM_MOUSELEAVE => hover(hwnd, None),
         WM_LBUTTONUP => match button_at(point(lp)) {
+            Some(Button::Sound) => app::switch_sound(SYSTEM),
+            Some(Button::Microphone) => app::switch_sound(MICROPHONE),
             Some(Button::Pause) => app::pause_or_resume(),
             Some(Button::Stop) => app::stop_recording(),
             None => {}

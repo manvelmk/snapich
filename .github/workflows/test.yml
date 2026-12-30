@@ -11,6 +11,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: cargo test --locked
       - run: cargo build --release --locked
       # Runs the real program once: it opens the selection screen and times each capture method.
@@ -24,3 +26,10 @@ jobs:
       - name: Record video
         shell: pwsh
         run: tests/record.ps1 target/release/snapich.exe recordings
+      # These machines have no sound card, so the steps above also show that recording works without.
+      - name: Install a virtual sound card
+        shell: pwsh
+        run: tests/install-sound.ps1
+      - name: Record sound
+        shell: pwsh
+        run: tests/sound.ps1 target/release/snapich.exe recordings

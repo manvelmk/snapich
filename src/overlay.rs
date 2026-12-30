@@ -3,6 +3,8 @@
 
 use crate::capture::{self, Bitmap};
 use crate::desktop::{self, Window};
+use crate::app;
+use crate::audio::MICROPHONE;
 use crate::pixels::{self, Rect};
 use crate::record_bar::RED;
 use crate::recorder::Target as Recording;
@@ -19,11 +21,12 @@ pub const HOTKEY_CANCEL: i32 = 10;
 pub const HOTKEY_SCREEN: i32 = 11;
 pub const HOTKEY_ALL: i32 = 12;
 pub const HOTKEY_VIDEO: i32 = 13;
+pub const HOTKEY_MICROPHONE: i32 = 14;
 pub const BACKGROUND: COLORREF = COLORREF(0x0020_2020);
 const BLUE: COLORREF = COLORREF(0x00ff_9c2d);
 
 const PHOTO_HINT: &str = "Drag: area     Click: window     Shift+drag: part of a window     Enter: this screen     Ctrl+A: all screens     V: record video     Esc: cancel";
-const VIDEO_HINT: &str = "RECORD VIDEO     Drag: area     Click: window     Shift+drag: part of a window     Enter: this screen     V: screenshot     Esc: cancel";
+const VIDEO_HINT: &str = "RECORD VIDEO     Drag: area     Click: window     Enter: this screen     M: microphone is off     V: screenshot     Esc: cancel";
 
 struct Frozen {
     image: Bitmap,
@@ -135,11 +138,12 @@ pub fn show(hwnd: HWND, video: bool) -> Result<Timing> {
     Ok(Timing { capture, dim, find, paint, display: lap() })
 }
 
-const KEYS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 4] = [
+const KEYS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 5] = [
     (HOTKEY_CANCEL, HOT_KEY_MODIFIERS(0), VK_ESCAPE),
     (HOTKEY_SCREEN, HOT_KEY_MODIFIERS(0), VK_RETURN),
     (HOTKEY_ALL, MOD_CONTROL, VK_A),
     (HOTKEY_VIDEO, HOT_KEY_MODIFIERS(0), VK_V),
+    (HOTKEY_MICROPHONE, HOT_KEY_MODIFIERS(0), VK_M),
 ];
 
 /// Closes the selection screen. Does nothing if it is not open.
@@ -166,8 +170,12 @@ pub fn is_open() -> bool {
     FROZEN.with_borrow(|f| f.is_some())
 }
 
-fn hint() -> &'static str {
-    if VIDEO.get() { VIDEO_HINT } else { PHOTO_HINT }
+fn hint() -> String {
+    match VIDEO.get() {
+        true if app::records(MICROPHONE) => VIDEO_HINT.replace("is off", "is ON"),
+        true => VIDEO_HINT.into(),
+        false => PHOTO_HINT.into(),
+    }
 }
 
 fn hint_rect(f: &Frozen) -> Rect {
@@ -184,6 +192,16 @@ pub fn toggle_video(hwnd: HWND) {
     VIDEO.set(!VIDEO.get());
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+/// Turns the microphone on or off before a recording.
+pub fn toggle_microphone(hwnd: HWND) {
+    if VIDEO.get() {
+        app::switch_sound(MICROPHONE);
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
     }
 }
 
@@ -395,7 +413,7 @@ fn draw(dc: HDC, f: &Frozen, d: Rect) {
             draw_text(dc, label, dpi, text, Some(BACKGROUND));
         }
         if dragged().is_none() {
-            draw_text(dc, hint_rect(f), f.dpi, hint(), Some(if VIDEO.get() { RED } else { BACKGROUND }));
+            draw_text(dc, hint_rect(f), f.dpi, &hint(), Some(if VIDEO.get() { RED } else { BACKGROUND }));
         }
     }
 }

@@ -2,11 +2,15 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod library_model;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod mixer;
 mod pixels;
 mod settings;
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod audio;
 #[cfg(windows)]
 mod bench;
 #[cfg(windows)]

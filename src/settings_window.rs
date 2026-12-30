@@ -25,6 +25,8 @@ const BROWSE: i32 = 13;
 const FORMAT: i32 = 14;
 const STARTUP: i32 = 15;
 const FPS: i32 = 16;
+const SOUND: i32 = 17;
+const MICROPHONE: i32 = 18;
 
 thread_local! {
     static WINDOW: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
@@ -67,7 +69,7 @@ pub fn open(owner: HWND, s: &Settings, folder: &str) -> Result<()> {
         let (dpi, screen) = (desktop::dpi_at(at), desktop::screen_at(at));
         let px = |v: i32| v * dpi / 96;
         let style = WS_CAPTION | WS_SYSMENU;
-        let mut r = RECT { left: 0, top: 0, right: px(460), bottom: px(292) };
+        let mut r = RECT { left: 0, top: 0, right: px(460), bottom: px(348) };
         AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi as u32)?;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let hwnd = CreateWindowExW(
@@ -127,10 +129,15 @@ pub fn open(owner: HWND, s: &Settings, folder: &str) -> Result<()> {
             SendMessageW(fps, CB_ADDSTRING, None, Some(LPARAM(text.0 as isize)));
         }
         SendMessageW(fps, CB_SETCURSEL, Some(WPARAM((s.fps == 60) as usize)), None);
-        let startup = add(BUTTON, "Start with Windows", tab | BS_AUTOCHECKBOX as u32, STARTUP, 172, 196, 272, 24);
+        let boxes = [("Record the computer's sound", SOUND, 194), ("Record the microphone", MICROPHONE, 220)];
+        for ((text, id, y), on) in boxes.into_iter().zip(s.sound) {
+            let b = add(BUTTON, text, tab | BS_AUTOCHECKBOX as u32, id, 172, y, 272, 24);
+            SendMessageW(b, BM_SETCHECK, Some(WPARAM(on as usize)), None);
+        }
+        let startup = add(BUTTON, "Start with Windows", tab | BS_AUTOCHECKBOX as u32, STARTUP, 172, 252, 272, 24);
         SendMessageW(startup, BM_SETCHECK, Some(WPARAM(startup::is_on() as usize)), None);
-        add(BUTTON, "Save", tab | BS_DEFPUSHBUTTON as u32, SAVE, 278, 248, 80, 28);
-        add(BUTTON, "Cancel", tab, CANCEL, 364, 248, 80, 28);
+        add(BUTTON, "Save", tab | BS_DEFPUSHBUTTON as u32, SAVE, 278, 304, 80, 28);
+        add(BUTTON, "Cancel", tab, CANCEL, 364, 304, 80, 28);
 
         for (control, hotkey) in [(select, s.select), (full, s.full_screen)] {
             SendMessageW(control, HKM_SETHOTKEY, Some(WPARAM(hotkey.0 as usize)), None);
@@ -187,6 +194,7 @@ fn save(hwnd: HWND) {
         folder: if is_default { String::new() } else { folder },
         format: if send(FORMAT, CB_GETCURSEL) == 1 { Format::Jpeg } else { Format::Png },
         fps: if send(FPS, CB_GETCURSEL) == 1 { 60 } else { 30 },
+        sound: [SOUND, MICROPHONE].map(|id| send(id, BM_GETCHECK) == 1),
     };
     unsafe {
         let start = send(STARTUP, BM_GETCHECK) == 1;

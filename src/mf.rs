@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 use std::path::Path;
+use crate::mixer::RATE;
 use windows::core::{s, w, Error, Interface, Result, GUID, HRESULT, HSTRING, PCSTR, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::MediaFoundation::*;
@@ -103,6 +104,20 @@ impl Mf {
         }
     }
 
+    fn audio_type(&self, format: &GUID, block: u32, bytes_per_second: u32) -> Result<IMFMediaType> {
+        unsafe {
+            let t: IMFMediaType = created(|p| (self.media_type)(p))?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+            t.SetGUID(&MF_MT_SUBTYPE, format)?;
+            t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+            t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE as u32)?;
+            t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+            t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, block)?;
+            t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_per_second)?;
+            Ok(t)
+        }
+    }
+
     /// Copies a recording into an ordinary MP4 without encoding it again. Also reads recordings
     /// that were cut off by a crash. Returns the number of frames.
     pub fn rewrap(&self, from: &Path, to: &Path) -> Result<u64> {
@@ -111,6 +126,7 @@ impl Mf {
             let reader: IMFSourceReader =
                 created(|p| (self.reader)(PCWSTR(from.as_ptr()), std::ptr::null_mut(), p))?;
             let writer = self.open_writer(to, &MFTranscodeContainerType_MPEG4)?;
+            // For each stream: its number in the new file, and how far it has been copied.
             let mut streams = Vec::new();
             for i in 0.. {
                 let Ok(t) = reader.GetNativeMediaType(i, 0) else { break };
@@ -118,28 +134,26 @@ impl Mf {
                 reader.SetCurrentMediaType(i, None, &t)?;
                 let out = writer.AddStream(&t)?;
                 writer.SetInputMediaType(out, &t, None)?;
-                streams.push(out);
+                streams.push((out, Some(0i64)));
             }
             writer.BeginWriting()?;
-            let (mut open, mut frames) = (streams.len(), 0);
-            while open > 0 {
-                let (mut stream, mut flags, mut time, mut sample) = (0, 0, 0, None);
-                let any = MF_SOURCE_READER_ANY_STREAM.0 as u32;
-                let read = reader.ReadSample(
-                    any, 0, Some(&mut stream), Some(&mut flags), Some(&mut time), Some(&mut sample),
-                );
-                if read.is_err() {
-                    break; // the cut-off end of a broken recording: keep what came before
-                }
+            let mut frames = 0;
+            // Always continue with the stream that is furthest behind, so that sound and picture
+            // are stored next to each other.
+            while let Some((i, _)) =
+                streams.iter().enumerate().filter_map(|(i, s)| Some((i, s.1?))).min_by_key(|s| s.1)
+            {
+                let (mut flags, mut time, mut sample) = (0, 0, None);
+                let read = reader.ReadSample(i as u32, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample));
+                let over = (MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32;
                 if let Some(s) = sample {
-                    writer.WriteSample(streams[stream as usize], &s)?;
-                    frames += (stream == 0) as u64;
+                    writer.WriteSample(streams[i].0, &s)?;
+                    frames += (i == 0) as u64;
+                    streams[i].1 = Some(time);
                 }
-                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                    open -= 1;
-                }
-                if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
-                    break;
+                // An error is the cut-off end of a broken recording: keep what came before.
+                if read.is_err() || flags & over != 0 {
+                    streams[i].1 = None;
                 }
             }
             if frames == 0 {
@@ -164,7 +178,8 @@ impl Drop for Mf {
 pub struct VideoWriter<'a> {
     mf: &'a Mf,
     writer: IMFSinkWriter,
-    stream: u32,
+    video: u32,
+    audio: u32,
 }
 
 impl<'a> VideoWriter<'a> {
@@ -186,27 +201,46 @@ impl<'a> VideoWriter<'a> {
                 eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32,
             )?;
             config.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, bits as u32)?;
+            // Frames that refer to later ones would start the picture a frame after the sound.
+            config.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0)?;
             writer
                 .SetInputMediaType(stream, &input, &config)
                 .or_else(|_| writer.SetInputMediaType(stream, &input, None))?;
+            let aac = mf.audio_type(&MFAudioFormat_AAC, 1, 24_000)?; // 192 kbit/s
+            let audio = writer.AddStream(&aac)?;
+            let pcm = mf.audio_type(&MFAudioFormat_PCM, 4, RATE as u32 * 4)?;
+            writer.SetInputMediaType(audio, &pcm, None)?;
             writer.BeginWriting()?;
-            Ok(VideoWriter { mf, writer, stream })
+            Ok(VideoWriter { mf, writer, video: stream, audio })
         }
     }
 
     pub fn write(&self, nv12: &[u8], time: i64, duration: i64) -> Result<()> {
+        self.write_sample(self.video, nv12, time, duration)
+    }
+
+    /// Writes 16 bit stereo sound that starts at the given sample.
+    pub fn write_sound(&self, at: i64, sound: &[i16]) -> Result<()> {
+        if sound.is_empty() {
+            return Ok(());
+        }
+        let bytes: Vec<u8> = sound.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.write_sample(self.audio, &bytes, at * SECOND / RATE, sound.len() as i64 / 2 * SECOND / RATE)
+    }
+
+    fn write_sample(&self, stream: u32, data: &[u8], time: i64, duration: i64) -> Result<()> {
         unsafe {
-            let buffer: IMFMediaBuffer = created(|p| (self.mf.buffer)(nv12.len() as u32, p))?;
+            let buffer: IMFMediaBuffer = created(|p| (self.mf.buffer)(data.len() as u32, p))?;
             let mut to = std::ptr::null_mut();
             buffer.Lock(&mut to, None, None)?;
-            std::ptr::copy_nonoverlapping(nv12.as_ptr(), to, nv12.len());
+            std::ptr::copy_nonoverlapping(data.as_ptr(), to, data.len());
             buffer.Unlock()?;
-            buffer.SetCurrentLength(nv12.len() as u32)?;
+            buffer.SetCurrentLength(data.len() as u32)?;
             let sample: IMFSample = created(|p| (self.mf.sample)(p))?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(time)?;
             sample.SetSampleDuration(duration)?;
-            self.writer.WriteSample(self.stream, &sample)
+            self.writer.WriteSample(stream, &sample)
         }
     }
 
