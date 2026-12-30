@@ -8,7 +8,6 @@ import imageio_ffmpeg
 
 FFMPEG, RATE, FPS = imageio_ffmpeg.get_ffmpeg_exe(), 48000, 30
 light = lambda second: 20 + 18 * second # as stored, where 16 is black and 235 white
-seen = lambda second: round((light(second) - 16) * 255 / 219)
 tone = lambda second: 400 + 200 * second
 
 if sys.argv[1] == "make":
@@ -16,9 +15,9 @@ if sys.argv[1] == "make":
     pitch = "+".join(f"{tone(s)}*gte(t,{s})*lt(t,{s + 1})" for s in range(12))
     subprocess.run([
         FFMPEG, "-loglevel", "error", "-y",
-        "-f", "lavfi", "-i", f"color=black:s=192x108:r={FPS}:d=12,format=gray,geq=lum='{gray}',scale=1920:1080:flags=neighbor",
+        "-f", "lavfi", "-i", f"color=black:s=192x108:r={FPS}:d=12,format=yuv420p,geq=lum='{gray}':cb=128:cr=128,scale=1920:1080:flags=neighbor",
         "-f", "lavfi", "-i", f"aevalsrc='0.4*sin(2*PI*t*({pitch}))|0.4*sin(2*PI*t*({pitch}))':s={RATE}:d=12",
-        "-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", "75", "-bf", "2", "-c:a", "aac", "-b:a", "192k", sys.argv[2],
+        "-pix_fmt", "yuv420p", "-color_range", "tv", "-c:v", "libx264", "-g", "75", "-bf", "2", "-c:a", "aac", "-b:a", "192k", sys.argv[2],
     ], check=True)
     sys.exit()
 
@@ -29,7 +28,7 @@ parts = [tuple(map(float, p.split("-"))) for p in sys.argv[2:]]
 length = sum(b - a for a, b in parts)
 info = subprocess.run([FFMPEG, "-hide_banner", "-i", sys.argv[1]], capture_output=True, text=True).stderr
 print("\n".join("  " + l.strip() for l in info.splitlines() if re.search("Duration|Stream", l)))
-picture = decode("-map", "0:v", "-vf", f"fps={FPS}:start_time=0,crop=iw/2:ih/2,scale=1:1,format=gray", "-f", "rawvideo")
+picture = decode("-map", "0:v", "-vf", f"fps={FPS}:start_time=0,crop=2:2:900:500", "-pix_fmt", "yuv420p", "-f", "rawvideo")[::6]
 sound = array.array("h", decode("-map", "0:a", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", str(RATE), "-f", "s16le"))
 
 def source(t):
@@ -49,8 +48,8 @@ wrong = []
 print(f"  picture {len(picture) / FPS:.2f} s, sound {len(sound) / RATE:.2f} s, wanted {length:.2f} s")
 if abs(len(picture) / FPS - length) > 0.05 or abs(len(sound) / RATE - length) > 0.08:
     wrong.append("wrong length")
-off = [i for i, v in enumerate(picture[:int(length * FPS)]) if abs(v - seen(int(source((i + 0.5) / FPS)))) > 5]
-print(f"  {len(off)} pictures are wrong: {[(i, picture[i], seen(int(source((i + 0.5) / FPS)))) for i in off[:6]]}")
+off = [i for i, v in enumerate(picture[:int(length * FPS)]) if abs(v - light(int(source((i + 0.5) / FPS)))) > 5]
+print(f"  {len(off)} pictures are wrong: {[(i, picture[i], light(int(source((i + 0.5) / FPS)))) for i in off[:6]]}")
 if len(off) > 2:
     wrong.append("wrong pictures")
 # Where the tone changes, compared with where it should.

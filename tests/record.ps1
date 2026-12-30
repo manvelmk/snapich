@@ -81,7 +81,15 @@ $r = Bar; if (-not $r) { $failed += 'no recording bar' } else {
   Click ($r.Right - 120) ($r.T + 20); Start-Sleep 3; Click ($r.Right - 120) ($r.T + 20); Start-Sleep 2
   Click ($r.Right - 40) ($r.T + 20)
 }
-Wait-Saved; Take area 5.5
+Wait-Saved
+# The notification leads to the video editor.
+$n = $null; foreach ($i in 1..40) { $h = [U]::FindWindowW('SnapichNotice', [NullString]::Value); if ($h -ne [IntPtr]::Zero) { $n = New-Object R; [void][U]::GetWindowRect($h, [ref]$n); break }; Start-Sleep -Milliseconds 100 }
+if ($n) {
+  Start-Sleep -Milliseconds 300; Click ($n.L + 200) ($n.T + 50); Start-Sleep 2; $h = [U]::FindWindowW('SnapichVideoEditor', [NullString]::Value)
+  if ($h -eq [IntPtr]::Zero) { $failed += 'the notification did not open the video editor' } else { '  the video editor opened'; Press 0x11, 0x57 }
+  if ([U]::FindWindowW('SnapichVideoEditor', [NullString]::Value) -ne [IntPtr]::Zero) { $failed += 'the video editor did not close' }
+} else { $failed += 'no notification after the recording' }
+Take area 5.5
 $inArea = 0..3 | ForEach-Object { , @((43 + 95 * $_), 50) }
 Near 'area colours' (Colours "$out\area.mp4" $inArea) $bars[0..3]
 Near 'area, first frame' (Colours "$out\area.mp4" $inArea '0') $bars[0..3]

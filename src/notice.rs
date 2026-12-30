@@ -1,11 +1,11 @@
 //! The notification after a capture: a small picture of it in the corner of the screen. Clicking
-//! it opens the editor. It is our own window, as Windows may hold its notifications back, and
+//! it opens its editor. It is our own window, as Windows may hold its notifications back, and
 //! would leave them in the next picture.
 
 use crate::capture::Bitmap;
 use crate::overlay::BACKGROUND;
 use crate::pixels::Rect;
-use crate::{desktop, editor};
+use crate::{desktop, images, video_editor};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use windows::core::{w, Result};
@@ -35,6 +35,7 @@ struct Notice {
     dpi: i32,
     path: PathBuf,
     copied: bool,
+    video: bool,
     picture: Bitmap,
     /// False if Windows can't leave it out of pictures.
     left_out: bool,
@@ -74,7 +75,7 @@ pub fn show(saved: Saved) -> Result<()> {
         let size = size_of_val(&round) as u32;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), size);
         HOVER.set(false);
-        NOTICE.set(Some(Notice { hwnd, dpi, path: saved.path, copied: saved.copied, picture, left_out }));
+        NOTICE.set(Some(Notice { hwnd, dpi, video: images::is_video(&saved.path), path: saved.path, copied: saved.copied, picture, left_out }));
         SetTimer(Some(hwnd), 1, 6000, None);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
@@ -131,8 +132,9 @@ fn draw(dc: HDC, n: &Notice) {
         let _ = StretchBlt(dc, x, y, sw, sh, Some(n.picture.dc), 0, 0, w, h, SRCCOPY);
     }
     let line = |top: i32| Rect { left: px(132), top: px(top), right: px(WIDTH - 8), bottom: px(top + 22) };
-    write(if n.copied { "Captured and copied" } else { "Captured" }, line(23), 14, 0xff_ffff, DT_LEFT);
-    write("Click to edit", line(43), 12, 0xc8_c8c8, DT_LEFT);
+    let done = if n.video { "Recorded" } else { "Captured" };
+    write(&format!("{done}{}", if n.copied { " and copied" } else { "" }), line(23), 14, 0xff_ffff, DT_LEFT);
+    write(if n.video { "Click to cut or trim" } else { "Click to edit" }, line(43), 12, 0xc8_c8c8, DT_LEFT);
     write("\u{d7}", close_button(n.dpi), 16, 0xc8_c8c8, DT_CENTER);
 }
 
@@ -186,7 +188,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let clicked = NOTICE.with_borrow(|n| n.as_ref().map(|n| (n.path.clone(), close_button(n.dpi).contains(p))));
             close();
             if let Some((path, false)) = clicked {
-                editor::open(&path);
+                video_editor::open_any(&path);
             }
         }
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

@@ -40,6 +40,17 @@ Saving writes an ordinary picture, so what you blurred or cropped is not in the 
 and the layers are kept next to it, in the folder `Editable originals`. Delete that folder if you do not want
 to keep them; your pictures stay as they are.
 
+## Cutting videos
+
+Click the notification that appears after a recording, or choose Edit in the library.
+
+- Drag the blue ends of the timeline to trim the video.
+- Press `S` to cut at the red line, as often as you like. Click a piece and press Delete to remove it, or drag its ends.
+  Two cuts and Delete take out what is between them.
+- `Space` plays the result without the removed parts. The arrow keys move the red line by one picture, with Shift by a second.
+- `I` and `O` move the start or end of a piece to the red line. Turn the mouse wheel to zoom into the timeline.
+- `Ctrl+Z` undoes, and `Ctrl+S` saves the pieces as a new video. The original stays as it is.
+
 ## Library and settings
 
 Captures are copied to the clipboard and saved in `Pictures\Snapich`. A capture of a window, or of a part

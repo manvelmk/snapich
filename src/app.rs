@@ -342,11 +342,19 @@ fn recording_done(hwnd: HWND, result: std::result::Result<(PathBuf, bool), Strin
     match result {
         Ok((path, has_sound)) => {
             let file = library_model::file_drop(&[path.display().to_string()]);
-            let _ = output::copy(hwnd, &[(output::CF_HDROP, file)]);
-            notify(hwnd, if has_sound {
-                "Recording saved. Click here to see it in the library."
-            } else {
-                "Recording saved, but something went wrong with the sound. Click here to see it in the library."
+            let copied = output::copy(hwnd, &[(output::CF_HDROP, file)]).is_ok();
+            if !has_sound {
+                notify(hwnd, "Recording saved, but something went wrong with the sound. Click here to see it in the library.");
+            }
+            let target = hwnd.0 as isize;
+            std::thread::spawn(move || unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let room = (notice::PICTURE.0 as u32, notice::PICTURE.1 as u32);
+                let small = images::thumbnail(&path, room).map_or((vec![0x404040; 16 * 9], 16, 9), |t| {
+                    (t.bgr.chunks(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], 0])).collect(), t.w as i32, t.h as i32)
+                });
+                let saved = Box::into_raw(Box::new(Saved { path, edit: false, copied, small }));
+                let _ = PostMessageW(Some(HWND(target as *mut _)), WM_SAVED, WPARAM(0), LPARAM(saved as isize));
             });
         }
         Err(e) => notify(hwnd, &format!("The recording stopped: {e}")),

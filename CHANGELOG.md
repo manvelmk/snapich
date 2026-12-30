@@ -1,7 +1,10 @@
 # Changelog
 
-## 0.2.1 (not released yet)
+## 0.3.0 (not released yet)
 
+- Video editor: cut a video into pieces, drag their ends, remove what you don't need, and save the rest as a
+  new video. The original stays as it is.
+- After a recording, a small notification shows it. Click it to cut or trim the video.
 - A click on the tray icon opens the library. While recording, it still stops the recording.
 - Captures and recordings of a window are named after that window.
 - Settings show the version.
