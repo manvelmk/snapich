@@ -26,6 +26,8 @@ pub struct Player {
     surface: HWND,
     /// Where to go once an earlier jump has arrived. Dragging asks for more than can be shown.
     wanted: Option<i64>,
+    /// The last place it was told to go to, until it plays on from there.
+    last: Option<i64>,
     // Dropped last, as it shuts Media Foundation down.
     _mf: Mf,
 }
@@ -42,14 +44,15 @@ impl Player {
             a.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &events)?;
             a.SetUINT64(&MF_MEDIA_ENGINE_PLAYBACK_HWND, surface.0 as u64)?;
             let engine: IMFMediaEngineEx = factory.CreateInstance(0, &a)?.cast()?;
-            let player = Player { engine, surface, wanted: None, _mf: mf };
+            let player = Player { engine, surface, wanted: None, last: None, _mf: mf };
             let file = player._mf.file(path)?;
             player.engine.SetSourceFromByteStream(&file, &BSTR::from(path.to_string_lossy().as_ref()))?;
             Ok(player)
         }
     }
 
-    pub fn play(&self) {
+    pub fn play(&mut self) {
+        self.last = None;
         unsafe { _ = self.engine.Play() }
     }
 
@@ -59,8 +62,11 @@ impl Player {
 
     /// Shows the picture at a time, as soon as the one before is there.
     pub fn seek(&mut self, time: i64) {
-        self.wanted = Some(time);
-        self.go_on();
+        // Going to the same place twice can throw away the picture before it is shown.
+        if self.last.replace(time) != Some(time) {
+            self.wanted = Some(time);
+            self.go_on();
+        }
     }
 
     /// Whether a jump is still under way. Starts the next one if there is one.
