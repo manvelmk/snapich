@@ -1360,7 +1360,7 @@ fn update() {
         let star = if e.doc == e.saved { "" } else { "*" };
         let font = e.style().filter(|l| l.is_typed()).map(|l| l.font.clone());
         let end = e.options().last().map_or(0, |b| b.at.right) + e.px(10);
-        (e.hwnd, format!("{star}{name} - Snapich editor"), font, (end, e.px(51), e.px(190), e.px(400)))
+        (e.hwnd, format!("{star}{name} - Snapich editor"), font, (end, e.px(51), (e.client().0 - end - e.px(8)).clamp(e.px(80), e.px(190)), e.px(400)))
     }) else {
         return;
     };
@@ -1597,8 +1597,20 @@ impl Editor {
         let title = Rect { left: v.right + self.px(8), top: v.top + self.px(8), right: w, bottom: v.top + self.px(32) };
         let count = self.doc.layers.len();
         self.write(back.dc, title, if count == 0 { "Layers: none yet" } else { "Layers, top first" }, 0x60_6060, DT_LEFT);
-        let hint = Rect { left: v.left + self.px(190) * (self.tool == Tool::Crop) as i32 + self.px(6), top: self.px(50), right: w, bottom: self.px(78) };
-        self.write(back.dc, hint, self.hint(), 0x60_6060, DT_LEFT);
+        let (hint, options) = (self.hint(), self.options());
+        if self.style().is_none() {
+            let left = options.last().map_or(v.left, |b| b.at.right) + self.px(6);
+            let r = Rect { left, top: self.px(50), right: w, bottom: self.px(78) };
+            self.write(back.dc, r, hint, 0x60_6060, DT_LEFT);
+        } else if !hint.is_empty() && self.drag.is_none() {
+            // The options fill their row, so this goes over the bottom of the image.
+            let room = v.width() - self.px(16);
+            let width = (self.text_width(hint) + self.px(24)).min(room);
+            let left = (v.left + v.right - width) / 2;
+            let r = Rect { left, top: v.bottom - self.px(40), right: left + width, bottom: v.bottom - self.px(12) };
+            fill(r, 0x40_4040);
+            self.write(back.dc, r, hint, 0xff_ffff, DT_CENTER);
+        }
 
         let buttons = self.buttons();
         for b in &buttons {

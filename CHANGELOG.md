@@ -5,6 +5,7 @@
 - A click on the tray icon opens the library. While recording, it still stops the recording.
 - Captures and recordings of a window are named after that window.
 - Settings show the version.
+- In the editor, the tip for the first bubble no longer covers the color buttons.
 - The installer can also close Snapich while its tray menu is open.
 
 ## 0.2.0
