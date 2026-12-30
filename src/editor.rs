@@ -332,6 +332,11 @@ fn create(path: &Path) -> Result<()> {
             skipped: 0,
             styles,
         }));
+        // A large picture is shown small, so what is added to it has to be larger.
+        with(|e| {
+            let larger = 1.0 / e.scale();
+            e.styles.iter_mut().for_each(|l| l.size = nearest(steps(l.kind), l.size * larger));
+        });
         set_dpi(dpi);
         update();
         let _ = ShowWindow(hwnd, SW_SHOW);
