@@ -16,17 +16,22 @@ Press `Ctrl+Alt+S` or click the tray icon. The screen freezes, and then:
 | All screens | Press Ctrl+A |
 | Nothing | Press Esc or right click |
 
+To record video, press `V` on that screen first, or choose Record video in the tray menu. A small
+bar shows the time, with buttons to pause and stop; the capture hotkey and the tray icon stop too.
+The bar is not in the recording. Videos are MP4 files (H.264) without sound for now, and cover at
+most one screen. If the computer or Snapich stops suddenly, the recording is saved at the next start.
+
 Captures are copied to the clipboard and saved in `Pictures\Snapich`. Right click the tray icon
 for the library and settings.
 
 - **Library:** thumbnails of every capture, with search, copy, rename and delete (to the Recycle Bin).
-- **Settings:** hotkeys, including one for full screen, the folder, PNG or JPEG, and starting with Windows.
+- **Settings:** hotkeys, including one for full screen, the folder, PNG or JPEG, 30 or 60 frames per second for video, and starting with Windows.
 
-Video, audio and webcam recording are planned.
+Sound, playback in the library and a webcam picture are planned.
 
 ## Privacy
 
-Snapich never connects to the internet. Captures stay in your folder as ordinary image files.
+Snapich never connects to the internet. Captures stay in your folder as ordinary image and video files.
 
 ## Building
 

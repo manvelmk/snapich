@@ -69,6 +69,7 @@ public static class U {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(P p);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
@@ -104,6 +105,8 @@ Start-Sleep 3
 $r = Bar; if (-not $r) { $failed += 'no recording bar' } else {
   "  bar at $($r.L),$($r.T) to $($r.Right),$($r.B)"
   foreach ($c in 'SnapichBar', 'SnapichOutline') { $a = 0; [void][U]::GetWindowDisplayAffinity([U]::FindWindowW($c, [NullString]::Value), [ref]$a); "  $c affinity $a"; if ($a -ne 0x11) { $failed += "$c would be recorded" } }
+  $q = New-Object P; $q.X = $r.L + 120; $q.Y = $r.T + 20
+  if ([U]::WindowFromPoint($q) -ne [U]::FindWindowW('SnapichBar', [NullString]::Value)) { $failed += 'the bar is covered' }
   Click ($r.L + 120) ($r.T + 20); Start-Sleep 3; Click ($r.L + 120) ($r.T + 20); Start-Sleep 2
   Click ($r.Right - 40) ($r.T + 20)
 }

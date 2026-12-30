@@ -122,6 +122,19 @@ pub fn refresh() {
     }
 }
 
+/// Other windows can be "always on top" too, and would hide the Stop button.
+fn stay_on_top(bar: HWND) {
+    unsafe {
+        let mut r = RECT::default();
+        let _ = GetWindowRect(bar, &mut r);
+        let middle = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+        if WindowFromPoint(middle) != bar {
+            let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = SetWindowPos(bar, Some(HWND_TOPMOST), 0, 0, 0, 0, keep);
+        }
+    }
+}
+
 fn px(v: i32) -> i32 {
     v * DPI.get() / 96
 }
@@ -219,7 +232,10 @@ extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     match msg {
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return LRESULT(1),
-        WM_TIMER => refresh(),
+        WM_TIMER => {
+            stay_on_top(hwnd);
+            refresh();
+        }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // Everything except the buttons drags the bar.
         WM_NCHITTEST => {
