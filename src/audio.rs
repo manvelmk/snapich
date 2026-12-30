@@ -141,7 +141,10 @@ impl Source {
                 let mut time = time as i64;
                 let long = frames as i64 * crate::mf::SECOND / crate::mixer::RATE;
                 let arrived = crate::recorder::clock() - long;
-                if has(AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) || time == 0 {
+                // Some drivers give times that make no sense, which would put the sound in the wrong
+                // place or nowhere at all.
+                let odd = !(-crate::mf::SECOND / 10..2 * crate::mf::SECOND).contains(&(arrived - time));
+                if has(AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) || odd {
                     time = arrived;
                 }
                 if !has(AUDCLNT_BUFFERFLAGS_SILENT) && !data.is_null() {
