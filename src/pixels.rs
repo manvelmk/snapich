@@ -1,0 +1,129 @@
+//! Platform-independent image and selection logic.
+
+/// Half-open rectangle in image coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    /// The area covered by a drag, including the pixels under both ends,
+    /// clamped to a `w` x `h` image.
+    pub fn from_drag(a: (i32, i32), b: (i32, i32), w: i32, h: i32) -> Rect {
+        Rect {
+            left: a.0.min(b.0).clamp(0, w),
+            top: a.1.min(b.1).clamp(0, h),
+            right: (a.0.max(b.0) + 1).clamp(0, w),
+            bottom: (a.1.max(b.1) + 1).clamp(0, h),
+        }
+    }
+    pub fn width(&self) -> i32 {
+        self.right - self.left
+    }
+    pub fn height(&self) -> i32 {
+        self.bottom - self.top
+    }
+}
+
+/// Copies `r` out of a top-down BGRA image `w` pixels wide, as tightly packed RGB.
+pub fn crop_rgb(bgra: &[u8], w: i32, r: Rect) -> Vec<u8> {
+    let mut out = Vec::with_capacity((r.width() * r.height() * 3) as usize);
+    for y in r.top..r.bottom {
+        let start = (y as usize * w as usize + r.left as usize) * 4;
+        for p in bgra[start..start + r.width() as usize * 4].chunks_exact(4) {
+            out.extend_from_slice(&[p[2], p[1], p[0]]);
+        }
+    }
+    out
+}
+
+/// Builds the contents of a CF_DIB clipboard block: header plus bottom-up 24-bit BGR rows.
+/// 24-bit avoids apps that treat a zero alpha byte as fully transparent.
+pub fn dib_from_rgb(rgb: &[u8], w: i32, h: i32) -> Vec<u8> {
+    let row = w as usize * 3;
+    let stride = (row + 3) & !3;
+    let size = stride * h as usize;
+    let mut out = Vec::with_capacity(40 + size);
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&w.to_le_bytes());
+    out.extend_from_slice(&h.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(size as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 16]);
+    for line in rgb.chunks_exact(row).rev() {
+        for p in line.chunks_exact(3) {
+            out.extend_from_slice(&[p[2], p[1], p[0]]);
+        }
+        out.resize(out.len() + stride - row, 0);
+    }
+    out
+}
+
+/// Writes a half-brightness copy of `src` into `dst`.
+pub fn dim(src: &[u32], dst: &mut [u32]) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d = (s >> 1) & 0x007f_7f7f;
+    }
+}
+
+pub fn encode_png(rgb: &[u8], w: i32, h: i32) -> Result<Vec<u8>, png::EncodingError> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    enc.write_header()?.write_image_data(rgb)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_works_in_any_direction_and_reaches_edges() {
+        let want = Rect { left: 2, top: 3, right: 10, bottom: 8 };
+        assert_eq!(Rect::from_drag((2, 3), (9, 7), 10, 8), want);
+        assert_eq!(Rect::from_drag((9, 7), (2, 3), 10, 8), want);
+        assert_eq!(Rect::from_drag((2, 7), (500, 3), 10, 8), want);
+        let r = Rect::from_drag((-5, -5), (0, 0), 10, 8);
+        assert_eq!((r.width(), r.height()), (1, 1));
+    }
+
+    #[test]
+    fn crop_picks_the_right_pixels_and_swaps_channels() {
+        // 3x2 image; each pixel is (B, G, R, A) = (i, i + 10, i + 20, 0)
+        let img: Vec<u8> = (0..6u8).flat_map(|i| [i, i + 10, i + 20, 0]).collect();
+        let r = Rect { left: 1, top: 0, right: 3, bottom: 2 };
+        assert_eq!(crop_rgb(&img, 3, r), [21, 11, 1, 22, 12, 2, 24, 14, 4, 25, 15, 5]);
+    }
+
+    #[test]
+    fn dib_is_bottom_up_bgr_and_padded() {
+        let d = dib_from_rgb(&[1, 2, 3, 4, 5, 6], 1, 2);
+        assert_eq!(d.len(), 48);
+        assert_eq!(&d[40..], [6, 5, 4, 0, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn dim_halves_each_channel() {
+        let mut out = [0];
+        dim(&[0xffff_8001], &mut out);
+        assert_eq!(out, [0x007f_4000]);
+    }
+
+    #[test]
+    fn png_round_trips() {
+        let rgb = [1, 2, 3, 4, 5, 6];
+        let bytes = encode_png(&rgb, 2, 1).unwrap();
+        let mut r = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+        let mut buf = vec![0; r.output_buffer_size().unwrap()];
+        r.next_frame(&mut buf).unwrap();
+        assert_eq!(buf, rgb);
+    }
+}
