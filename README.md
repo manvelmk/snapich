@@ -30,8 +30,11 @@ Press `E` before you capture to open the picture in the editor. You can also dou
 the library, or choose Edit last capture in the tray menu.
 
 - Crop, rotate and flip.
-- Add text, arrows, lines, boxes, ellipses, drawings, highlights, blur and numbers.
-- Each of these is a layer. Click it to move, resize, recolor, hide or delete it, also after saving.
+- Add text, text bubbles, arrows, lines, boxes, ellipses, drawings, highlights, blur and numbers.
+- Each of these is a layer. Click it to move, resize, turn, recolor, hide or delete it, also after saving.
+- Turn a layer with the round blue handle. It turns around the red dot, which you can drag anywhere.
+  Hold Shift for steps of 15 degrees.
+- For a bubble, drag from what it should point at to where the bubble goes, and type.
 
 Saving writes an ordinary picture, so what you blurred or cropped is not in the file you share. The original
 and the layers are kept next to it, in the folder `Editable originals`. Delete that folder if you do not want

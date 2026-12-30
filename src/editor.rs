@@ -74,6 +74,7 @@ enum Action {
     Hide(usize),
     Up,
     Down,
+    Straighten,
     Duplicate,
     Delete,
 }
@@ -100,6 +101,10 @@ enum Drag {
     /// Resizing or drawing the crop, as if it were a box.
     CropHandle(usize, Layer),
     CropMove(Point),
+    /// Turning the layer: how it was, and the direction from its pivot to the mouse then.
+    Turn(Layer, f32),
+    /// Moving the pivot.
+    Pivot,
     Pan((i32, i32)),
 }
 
@@ -196,7 +201,7 @@ pub fn measure_change(w: i32, h: i32) -> Result<(f64, f64)> {
     let mut canvas = Bitmap::new(w, h)?;
     let window = Bitmap::new(w.min(1300), w.min(1300) * h / w)?;
     let shape = |kind, x: f32, y: f32, width: f32, height: f32| Layer {
-        kind, points: vec![(x, y), (x + width, y + height)], color: 0xe53935, size: 12.0, filled: false,
+        kind, points: vec![(x, y), (x + width, y + height)], angle: 0.0, pivot: None, color: 0xe53935, size: 12.0, filled: false,
         hidden: false, text: String::new(), font: String::new(), bold: false, italic: false,
     };
     let layers = vec![
@@ -291,13 +296,15 @@ fn create(path: &Path) -> Result<()> {
             .map(|(kind, _)| Layer {
                 kind: *kind,
                 points: Vec::new(),
+                angle: 0.0,
+                pivot: None,
                 color: if *kind == Kind::Highlight { 0xffeb3b } else { 0xe53935 },
                 size: match kind {
-                    Kind::Text | Kind::Number => nearest(&LETTERS, 24.0 * dpi as f32 / 96.0),
+                    Kind::Text | Kind::Number | Kind::Bubble => nearest(&LETTERS, 24.0 * dpi as f32 / 96.0),
                     Kind::Blur => nearest(&BLURS, 12.0 * dpi as f32 / 96.0),
                     _ => nearest(&LINES, 4.0 * dpi as f32 / 96.0),
                 },
-                filled: false,
+                filled: *kind == Kind::Bubble,
                 hidden: false,
                 text: String::new(),
                 font: "Segoe UI".into(),
@@ -442,7 +449,8 @@ fn letters(l: &Layer) -> Mask {
             SetBkMode(bmp.dc, TRANSPARENT);
             SetTextColor(bmp.dc, COLORREF(0xff_ffff));
             let mut r = RECT { left: pad, top: pad / 2, right: w, bottom: h };
-            DrawTextW(bmp.dc, text, &mut r, DT_NOPREFIX | DT_NOCLIP);
+            let align = if l.kind == Kind::Bubble { DT_CENTER } else { DT_LEFT };
+            DrawTextW(bmp.dc, text, &mut r, align | DT_NOPREFIX | DT_NOCLIP);
             SelectObject(bmp.dc, old);
         }
         Mask { w, h, cover: bmp.pixels().iter().map(|p| (p >> 8) as u8).collect() }
@@ -456,13 +464,24 @@ fn fit_letters(l: &mut Layer) {
     }
     let size = measure(l, l.size, |s, _, _| s);
     let a = l.area();
-    if l.kind == Kind::Text {
-        let pad = margin(l.size);
-        l.points[1] = (a.left + (size.cx + 2 * pad) as f32, a.top + (size.cy + pad) as f32);
-        l.points[0] = (a.left, a.top);
-    } else {
-        let ((x, y), r) = (a.center(), (l.size * 0.9).max(size.cx as f32 * 0.7));
-        l.points = vec![(x - r, y - r), (x + r, y + r)];
+    let (x, y) = a.center();
+    match l.kind {
+        Kind::Text => {
+            let pad = margin(l.size);
+            l.points[1] = (a.left + (size.cx + 2 * pad) as f32, a.top + (size.cy + pad) as f32);
+            l.points[0] = (a.left, a.top);
+            l.keep_place((x, y));
+        }
+        Kind::Bubble => {
+            let w = (size.cx as f32 / 2.0 + l.size * 0.7).max(l.size * 1.5);
+            let h = size.cy as f32 / 2.0 + l.size * 0.4;
+            l.points[0] = (x - w, y - h);
+            l.points[1] = (x + w, y + h);
+        }
+        _ => {
+            let r = (l.size * 0.9).max(size.cx as f32 * 0.7);
+            l.points = vec![(x - r, y - r), (x + r, y + r)];
+        }
     }
 }
 
@@ -603,7 +622,9 @@ impl Editor {
         px.copy_from_slice(&self.base);
         let mut doc = self.doc.clone();
         if let Some(l) = self.typing.and_then(|i| doc.layers.get_mut(i)) {
-            l.hidden = true; // the box for typing is there instead
+            // The box for typing is there instead.
+            l.hidden = l.kind == Kind::Text;
+            l.text.clear();
         }
         paint::layers(&doc, &mut Canvas { px: &mut *px, w, h }, &letters);
         if self.tool == Tool::Crop {
@@ -633,6 +654,52 @@ impl Editor {
             _ => Vec::new(),
         };
         points.into_iter().map(|p| self.to_window(p)).collect()
+    }
+    /// The layer that can be turned now, with its handle for that and its pivot, in the window.
+    fn turning(&self) -> Option<(usize, Point, Point)> {
+        let i = self.selected.filter(|_| self.tool != Tool::Crop && self.typing.is_none())?;
+        let l = &self.doc.layers[i];
+        let (v, far) = (self.view(), self.px(28) as f32);
+        // Above the layer, or below it if there is no room or something in the way.
+        let spot = |up: bool| {
+            let (at, angle) = if l.is_line() {
+                (l.area().center(), l.direction())
+            } else {
+                let a = l.area();
+                (l.to_picture((a.center().0, if up { a.top } else { a.bottom })), l.angle)
+            };
+            let (x, y) = self.to_window(at);
+            let far = if up { far } else { -far };
+            (x + angle.sin() * far, y - angle.cos() * far)
+        };
+        let edge = self.px(10);
+        let room = Rect { left: v.left + edge, top: v.top + edge, right: v.right - edge, bottom: v.bottom - edge };
+        // A bubble has it on the side without the tail.
+        let up = l.kind != Kind::Bubble || l.points[2].1 > l.area().center().1;
+        let (first, second) = (spot(up), spot(!up));
+        let fits = |p: Point| room.contains((p.0 as i32, p.1 as i32));
+        Some((i, if fits(first) || !fits(second) { first } else { second }, self.to_window(l.pivot())))
+    }
+    /// Starts turning the layer or moving its pivot, if the mouse is on a handle for that.
+    fn turn_at(&self, p: (i32, i32)) -> Option<Drag> {
+        let (i, handle, pivot) = self.turning()?;
+        let (l, mouse) = (&self.doc.layers[i], (p.0 as f32, p.1 as f32));
+        // On a small layer, leave most of it for moving it.
+        let a = l.area();
+        let small = a.width().max(a.height()) * self.scale() < self.px(70) as f32;
+        if distance(mouse, handle) <= self.px(10) as f32 {
+            let at = self.to_picture_from(l.pivot(), p);
+            Some(Drag::Turn(l.clone(), at))
+        } else if distance(mouse, pivot) <= self.px(if small { 5 } else { 8 }) as f32 {
+            Some(Drag::Pivot)
+        } else {
+            None
+        }
+    }
+    /// The direction from a point in the image to the mouse.
+    fn to_picture_from(&self, from: Point, mouse: (i32, i32)) -> f32 {
+        let at = self.to_image(mouse);
+        (at.1 - from.1).atan2(at.0 - from.0)
     }
     fn handle_at(&self, p: (i32, i32)) -> Option<usize> {
         let reach = self.px(8) as f32;
@@ -666,6 +733,11 @@ fn mouse_down(p: (i32, i32)) {
                 Some(i) => Drag::Handle(h, e.doc.layers[i].clone()),
                 None => return None,
             });
+            return None;
+        }
+        if let Some(drag) = e.turn_at(p) {
+            e.begin();
+            e.drag = Some(drag);
             return None;
         }
         let near = e.near();
@@ -708,7 +780,11 @@ fn mouse_down(p: (i32, i32)) {
             Tool::Add(kind) if kind != Kind::Text => {
                 e.begin();
                 let mut l = e.styles.iter().find(|s| s.kind == kind).unwrap().clone();
-                l.points = if kind == Kind::Pen { vec![at] } else { vec![at, at] };
+                l.points = match kind {
+                    Kind::Pen => vec![at],
+                    Kind::Bubble => vec![at; 3],
+                    _ => vec![at, at],
+                };
                 if kind == Kind::Number {
                     l.text = e.doc.next_number();
                     fit_letters(&mut l);
@@ -746,7 +822,12 @@ fn mouse_move(p: (i32, i32)) {
             (Drag::Draw, Some(i)) => {
                 let close = e.scale();
                 let l = &mut e.doc.layers[i];
-                if l.kind == Kind::Pen {
+                if l.kind == Kind::Bubble {
+                    // The tail stays where the drag began, and the box follows the mouse.
+                    l.points[0] = at;
+                    l.points[1] = at;
+                    fit_letters(l);
+                } else if l.kind == Kind::Pen {
                     // Points closer than two pixels on screen add nothing but work.
                     if distance(*l.points.last().unwrap(), at) * close >= 2.0 {
                         l.points.push(at);
@@ -771,14 +852,35 @@ fn mouse_move(p: (i32, i32)) {
                 let mut l = start.drag_handle(h, at, even);
                 if l.is_written() {
                     // The size of letters goes in small steps, so keep the opposite corner still.
-                    let fixed = start.area();
                     fit_letters(&mut l);
-                    let a = l.area();
-                    let dx = if h == 0 || h == 3 { fixed.right - a.right } else { fixed.left - a.left };
-                    let dy = if h < 2 { fixed.bottom - a.bottom } else { fixed.top - a.top };
-                    l.move_by(dx, dy);
+                    if h < 4 {
+                        let (was, now) = (start.handles()[(h + 2) % 4], l.handles()[(h + 2) % 4]);
+                        l.move_by(was.0 - now.0, was.1 - now.1);
+                    }
+                    if let Some(tip) = start.tip().filter(|_| h < 4) {
+                        l.set_tip(tip);
+                    }
+                    l.pivot = start.pivot;
                 }
                 e.doc.layers[i] = l;
+            }
+            (Drag::Turn(start, from), Some(i)) => {
+                let by = e.to_picture_from(start.pivot(), p) - from;
+                let to = snap_direction(start.direction() + by, even);
+                let mut l = start;
+                l.turn_by(to - l.direction());
+                if l.angle.abs() < 0.0001 {
+                    l.angle = 0.0; // straight letters are the sharpest
+                }
+                e.doc.layers[i] = l;
+            }
+            (Drag::Pivot, Some(i)) => {
+                let near = e.px(6) as f32 / e.scale();
+                let l = &mut e.doc.layers[i];
+                // It snaps to the middle, the corners and the ends.
+                let corner = l.handles().into_iter().find(|h| distance(*h, at) <= near);
+                let middle = l.area().center();
+                l.pivot = if distance(middle, at) <= near { None } else { corner.or(Some(at)) };
             }
             (Drag::CropHandle(h, start), _) => e.doc.set_crop(start.drag_handle(h, at, even).area()),
             (Drag::CropMove(from), _) => {
@@ -789,6 +891,7 @@ fn mouse_move(p: (i32, i32)) {
                 e.doc.crop = Some([l + dx, t + dy, r + dx, b + dy]);
                 e.drag = Some(Drag::CropMove((from.0 + dx as f32, from.1 + dy as f32)));
             }
+            (Drag::Pan(_), _) if e.zoom.is_none() => return false, // it is all visible
             (Drag::Pan(from), _) => {
                 e.pan = (e.pan.0 + p.0 - from.0, e.pan.1 + p.1 - from.1);
                 e.drag = Some(Drag::Pan(p));
@@ -815,9 +918,32 @@ fn mouse_move(p: (i32, i32)) {
     }
 }
 
+/// A direction in radians, moved to a nearby multiple of 90 degrees, or to steps of 15 degrees.
+fn snap_direction(angle: f32, steps: bool) -> f32 {
+    let step = if steps { 15f32.to_radians() } else { 90f32.to_radians() };
+    let near = (angle / step).round() * step;
+    if steps || (angle - near).abs() < 1.5f32.to_radians() { near } else { angle }
+}
+
 fn mouse_up() {
+    let mut write = None;
     let dragged = with(|e| {
         let Some(drag) = e.drag.take() else { return false };
+        if let (Drag::Draw, Some(i), Some(Kind::Bubble)) = (&drag, e.selected, e.style().map(|l| l.kind)) {
+            let reach = e.near() * 4.0;
+            let l = &mut e.doc.layers[i];
+            let tip = l.points[2];
+            if distance(l.area().center(), tip) < reach {
+                // Only a click: the bubble goes above what was clicked, or below at the top.
+                let up = if tip.1 > l.size * 4.0 { -3.0 } else { 3.0 };
+                let middle = (tip.0 + l.size * 1.5, tip.1 + l.size * up);
+                l.points = vec![middle, middle, tip];
+                fit_letters(l);
+            }
+            e.stale = true;
+            write = Some(i);
+            return true; // it becomes one step to undo together with the typing
+        }
         if let (Drag::Draw, Some(i)) = (&drag, e.selected) {
             let l = &e.doc.layers[i];
             let (a, z) = (l.area(), e.scale());
@@ -834,6 +960,9 @@ fn mouse_up() {
     if dragged == Some(true) {
         unsafe {
             let _ = ReleaseCapture();
+        }
+        if let Some(i) = write {
+            start_typing(i);
         }
         update();
     }
@@ -855,8 +984,10 @@ fn start_typing(index: usize) {
         e.stale = true;
         e.doc.layers[index].text.replace('\n', "\r\n")
     });
+    let bubble = with(|e| e.doc.layers[index].kind == Kind::Bubble) == Some(true);
     unsafe {
-        let style = WS_CHILD | WS_BORDER | WINDOW_STYLE((ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL | ES_WANTRETURN) as u32);
+        let align = if bubble { ES_CENTER } else { ES_LEFT | ES_AUTOHSCROLL };
+        let style = WS_CHILD | WS_BORDER | WINDOW_STYLE((ES_MULTILINE | align | ES_AUTOVSCROLL | ES_WANTRETURN) as u32);
         let instance = GetModuleHandleW(None).ok().map(|h| h.into());
         let Ok(edit) = CreateWindowExW(
             WINDOW_EX_STYLE(0), w!("EDIT"), &HSTRING::from(text.unwrap_or_default()), style, 0, 0, 10, 10,
@@ -886,14 +1017,21 @@ fn place_typing() {
     let text = typed().unwrap_or_default();
     let place = with(|e| {
         let i = e.typing?;
+        e.stale |= e.doc.layers[i].kind == Kind::Bubble; // it grows with its text
         let l = &mut e.doc.layers[i];
         l.text = text;
         fit_letters(l);
         let (l, z) = (e.doc.layers[i].clone(), e.scale());
-        let (x, y) = e.to_window(l.points[0]);
         let size = measure(&l, l.size * z, |s, _, _| s);
-        let pad = (margin(l.size) as f32 * z) as i32;
-        Some((letter_font(&l, l.size * z), x as i32 + pad, y as i32 + pad / 2, size, (l.size * z) as i32))
+        let extra = (l.size * z) as i32;
+        let (x, y) = if l.kind == Kind::Bubble {
+            let (x, y) = e.to_window(l.area().center());
+            (x as i32 - (size.cx + extra) / 2, y as i32 - size.cy / 2)
+        } else {
+            let ((x, y), pad) = (e.to_window(l.points[0]), (margin(l.size) as f32 * z) as i32);
+            (x as i32 + pad, y as i32 + pad / 2)
+        };
+        Some((letter_font(&l, l.size * z), x, y, size, extra))
     });
     let Some(Some((font, x, y, size, height))) = place else { return };
     unsafe {
@@ -1030,6 +1168,15 @@ impl Editor {
                     self.selected = Some(to);
                 }
             }
+            Action::Straighten => {
+                let Some(i) = self.selected else { return };
+                self.change(|e| {
+                    let l = &mut e.doc.layers[i];
+                    let tip = l.tip();
+                    l.angle = 0.0;
+                    tip.into_iter().for_each(|p| l.set_tip(p));
+                });
+            }
             Action::Duplicate => {
                 let Some(i) = self.selected else { return };
                 let by = self.px(16) as f32 / self.scale();
@@ -1065,7 +1212,7 @@ impl Editor {
 
 fn steps(kind: Kind) -> &'static [f32] {
     match kind {
-        Kind::Text | Kind::Number => &LETTERS,
+        Kind::Text | Kind::Number | Kind::Bubble => &LETTERS,
         Kind::Blur => &BLURS,
         _ => &LINES,
     }
@@ -1243,7 +1390,7 @@ fn update() {
     let Some((hwnd, title, font, at)) = with(|e| {
         let name = e.path.file_name().unwrap_or_default().to_string_lossy();
         let star = if e.doc == e.saved { "" } else { "*" };
-        let font = e.style().filter(|l| l.kind == Kind::Text).map(|l| l.font.clone());
+        let font = e.style().filter(|l| l.is_typed()).map(|l| l.font.clone());
         let end = e.options().last().map_or(0, |b| b.at.right) + e.px(10);
         (e.hwnd, format!("{star}{name} - Snapich editor"), font, (end, e.px(51), e.px(190), e.px(400)))
     }) else {
@@ -1319,10 +1466,10 @@ impl Editor {
         }
         match l.kind {
             Kind::Box | Kind::Ellipse => items.push((Action::Filled, "Filled", true, l.filled, true)),
-            Kind::Text => {
+            Kind::Text | Kind::Bubble => {
                 items.push((Action::Bold, "Bold", true, l.bold, true));
                 items.push((Action::Italic, "Italic", false, l.italic, true));
-                items.push((Action::Filled, "Background", false, l.filled, true));
+                items.push((Action::Filled, if l.kind == Kind::Text { "Background" } else { "Filled" }, false, l.filled, true));
             }
             _ => {}
         }
@@ -1368,6 +1515,12 @@ impl Editor {
         let half = self.px((RIGHT - 16 - 4) / 2);
         let has = self.selected.is_some() && self.typing.is_none();
         let last = self.doc.layers.len().wrapping_sub(1);
+        let angle = self.selected.map_or(0.0, |i| self.doc.layers[i].angle.to_degrees().round());
+        let y = bottom - 3 * (row + self.px(4));
+        let at = Rect { left, top: y, right: left + 2 * half + self.px(4), bottom: y + row };
+        let turned = has && self.selected.is_some_and(|i| self.doc.layers[i].angle != 0.0);
+        let text = if turned { format!("Straighten ({angle}\u{b0})") } else { "Straighten".into() };
+        all.push(Button { action: Straighten, at, text, on: false, enabled: turned });
         for (i, (action, text, on)) in [
             (Up, "Move up", has && self.selected != Some(last)),
             (Down, "Move down", has && self.selected != Some(0)),
@@ -1379,9 +1532,10 @@ impl Editor {
             let at = Rect { left: x, top: y, right: x + half, bottom: y + row };
             all.push(Button { action, at, text: text.into(), on: false, enabled: on });
         }
+        let y_limit = bottom - 3 * (row + self.px(6));
         for (n, i) in (0..self.doc.layers.len()).rev().skip(self.skipped).enumerate() {
             let y = self.px(TOP + 36) + n as i32 * row;
-            if y + row > bottom - 2 * (row + self.px(6)) {
+            if y + row > y_limit {
                 break;
             }
             let l = &self.doc.layers[i];
@@ -1401,6 +1555,9 @@ impl Editor {
         match self.tool {
             _ if self.typing.is_some() => "",
             Tool::Crop => "Drag an area to keep. Nothing is lost: you can change it at any time.",
+            Tool::Add(Kind::Bubble) if self.doc.layers.iter().all(|l| l.kind != Kind::Bubble) => {
+                "Drag from what it should point at to where the bubble goes."
+            }
             _ if self.style().is_some() => "",
             Tool::Select if self.doc.layers.is_empty() => "Choose a tool on the left to add something.",
             Tool::Select => "Click something you added to move, resize or change it.",
@@ -1514,12 +1671,31 @@ impl Editor {
         let mut shapes = Vec::new();
         let is_line = self.selected.is_some_and(|i| self.doc.layers[i].is_line()) && self.tool != Tool::Crop;
         if handles.len() >= 4 && !is_line {
-            shapes.push(self.shape(Kind::Box, vec![handles[0], handles[2]], 0x1e88e5, 1.0, false));
+            let around = vec![handles[0], handles[1], handles[2], handles[3], handles[0]];
+            shapes.push(self.shape(Kind::Pen, around, 0x1e88e5, 1.0, false));
         }
+        let circle = |(x, y): Point, r: f32, color: u32| {
+            self.shape(Kind::Ellipse, vec![(x - r, y - r), (x + r, y + r)], color, 1.0, true)
+        };
         let r = self.px(4) as f32;
-        for (x, y) in handles {
-            shapes.push(self.shape(Kind::Ellipse, vec![(x - r - 1.0, y - r - 1.0), (x + r + 1.0, y + r + 1.0)], 0x1e88e5, 1.0, true));
-            shapes.push(self.shape(Kind::Ellipse, vec![(x - r + 1.0, y - r + 1.0), (x + r - 1.0, y + r - 1.0)], 0xffffff, 1.0, true));
+        for p in handles {
+            shapes.extend([circle(p, r + 1.0, 0x1e88e5), circle(p, r - 1.0, 0xffffff)]);
+        }
+        if let Some((_, at, pivot)) = self.turning() {
+            let u = self.dpi as f32 / 96.0;
+            shapes.extend([circle(at, 10.0 * u, 0xffffff), circle(at, 9.0 * u, 0x1e88e5)]);
+            // An arrow that goes most of the way around.
+            let on = |degrees: f32, r: f32| {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                (at.0 + cos * r * u, at.1 + sin * r * u)
+            };
+            let arc = (0..=9).map(|i| on(-200.0 + i as f32 * 25.0, 4.5)).collect();
+            shapes.push(self.shape(Kind::Pen, arc, 0xffffff, 1.6 * u, false));
+            let end = on(25.0, 4.5);
+            for side in [on(-20.0, 1.6), on(-14.0, 7.4)] {
+                shapes.push(self.shape(Kind::Line, vec![end, side], 0xffffff, 1.6 * u, false));
+            }
+            shapes.extend([circle(pivot, 6.5 * u, 0xffffff), circle(pivot, 5.0 * u, 0xe00000)]);
         }
         if !v.is_empty() && w > 0 && h > 0 {
             paint_shapes(back, shapes);
@@ -1563,6 +1739,9 @@ impl Editor {
                     Tool::Add(Kind::Text) => vec![
                         line(at(2.0, 2.0), at(14.0, 2.0)), line(at(8.0, 2.0), at(8.0, 14.0)),
                     ],
+                    Tool::Add(Kind::Bubble) => {
+                        vec![self.shape(Kind::Bubble, vec![at(0.0, 1.0), at(16.0, 11.0), at(4.0, 16.0)], 0x404040, 7.0 * u, false)]
+                    }
                     Tool::Add(Kind::Pen) => {
                         let wave = [(1.0, 12.0), (4.0, 5.0), (7.0, 4.0), (9.0, 11.0), (12.0, 11.0), (15.0, 3.0)];
                         vec![self.shape(Kind::Pen, wave.map(|p| at(p.0, p.1)).into(), 0x404040, 1.8 * u, false)]
@@ -1633,7 +1812,7 @@ pub fn handles(msg: &MSG) -> bool {
         VK_OEM_MINUS | VK_SUBTRACT => Action::ZoomOut,
         VK_0 => Action::Fit,
         VK_RETURN | VK_ESCAPE if with(|e| e.tool) == Some(Tool::Crop) => Action::CropDone,
-        VK_RETURN if with(|e| e.style().map(|l| l.kind)) == Some(Some(Kind::Text)) => Action::EditText,
+        VK_RETURN if with(|e| e.selected.is_some() && e.style().is_some_and(|l| l.is_typed())) == Some(true) => Action::EditText,
         VK_ESCAPE => Action::Tool(Tool::Select),
         VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
             let by = if shift { 10.0 } else { 1.0 };
@@ -1662,6 +1841,7 @@ pub fn handles(msg: &MSG) -> bool {
         VK_H => Action::Tool(Tool::Add(Kind::Highlight)),
         VK_B => Action::Tool(Tool::Add(Kind::Blur)),
         VK_N => Action::Tool(Tool::Add(Kind::Number)),
+        VK_U => Action::Tool(Tool::Add(Kind::Bubble)),
         _ => return false,
     };
     act(action);
@@ -1713,7 +1893,7 @@ fn wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
             e.skipped = (e.skipped as f32 - turns).clamp(0.0, most as f32) as usize;
         } else if ctrl {
             e.zoom_to(e.scale() * 1.25f32.powf(turns), Some((p.x, p.y)));
-        } else {
+        } else if e.zoom.is_some() {
             let by = (turns * e.px(80) as f32) as i32;
             if shift { e.pan.0 += by } else { e.pan.1 += by }
         }
@@ -1759,7 +1939,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             let text = with(|e| {
                 let i = e.selected.filter(|_| e.view().contains(p) && e.tool != Tool::Crop)?;
                 let l = &e.doc.layers[i];
-                (l.kind == Kind::Text && l.hit(e.to_image(p), e.near()) && e.typing.is_none()).then_some(i)
+                (l.is_typed() && l.hit(e.to_image(p), e.near()) && e.typing.is_none()).then_some(i)
             });
             match text.flatten() {
                 Some(i) => {
@@ -1792,7 +1972,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let over = |i: usize| e.doc.layers[i].hit(at, e.near());
                 if !e.view().contains(p) || wp.0 != e.hwnd.0 as usize {
                     IDC_ARROW
-                } else if e.handle_at(p).is_some() {
+                } else if e.handle_at(p).is_some() || e.turn_at(p).is_some() {
                     IDC_HAND
                 } else if e.selected.is_some_and(over) || e.tool == Tool::Select && e.doc.layer_at(at, e.near()).is_some() {
                     IDC_SIZEALL
@@ -1810,13 +1990,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         },
         WM_CTLCOLOREDIT if Some(HWND(lp.0 as *mut _)) == child(TYPING) => {
             // Typing looks like the result, on a colour on which it can be read.
-            let color = with(|e| e.style().map_or(0, |l| l.color)).unwrap_or(0);
-            let back = paint::contrast(color);
+            let (mut color, mut back) = (0, 0xff_ffff);
+            with(|e| {
+                if let Some(l) = e.style() {
+                    (color, back) = (l.color, paint::contrast(l.color));
+                    if l.kind == Kind::Bubble && l.filled {
+                        (color, back) = (back, color);
+                    }
+                }
+            });
+            let swap = |c: u32| COLORREF(c >> 16 & 255 | c & 0xff00 | (c & 255) << 16);
             unsafe {
                 let dc = HDC(wp.0 as *mut _);
-                SetTextColor(dc, COLORREF(color >> 16 & 255 | color & 0xff00 | (color & 255) << 16));
-                SetBkColor(dc, COLORREF(back));
-                return LRESULT(GetStockObject(if back == 0 { BLACK_BRUSH } else { WHITE_BRUSH }).0 as isize);
+                SetTextColor(dc, swap(color));
+                SetBkColor(dc, swap(back));
+                SetDCBrushColor(dc, swap(back));
+                return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
             }
         }
         WM_COMMAND => match ((wp.0 & 0xffff) as i32, (wp.0 >> 16) as u32) {

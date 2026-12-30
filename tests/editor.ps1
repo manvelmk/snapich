@@ -72,8 +72,18 @@ Pixel 'where the box was' $p 40 80 (255, 0, 0)
 Pixel 'the blur is still there' $p 240 210 (128, 0, 128) 70
 if ((Layers) -ne 1) { $failed += "$(Layers) files with layers after saving again" }
 
-'--- closed with unsaved changes'
+'--- bubble, turned around its middle'
 $w = 400; $h = 270
+Press 0x55; Drag 330 60 330 120; Press 0x48; Press 0x49; Press 0x11, 0x0D; Press 0x11, 0x53; Start-Sleep 1
+$p = Picture
+Pixel 'tail above' $p 330 80 (0xe5, 0x39, 0x35)
+Pixel 'no tail at the right' $p 370 120 (0, 0, 255)
+Drag 330 174 250 120; Press 0x11, 0x53; Start-Sleep 1
+$p = Picture
+Pixel 'no tail above' $p 330 80 (0, 0, 255)
+Pixel 'tail at the right' $p 370 120 (0xe5, 0x39, 0x35)
+
+'--- closed with unsaved changes'
 Press 0x4E; Tap 60 200
 Tell 0x10 0; if (-not $app.WaitForExit(8000)) { $failed += 'the app did not close'; $app.Kill() }
 Pixel 'the number was saved' (Picture) 45 200 (0xe5, 0x39, 0x35)

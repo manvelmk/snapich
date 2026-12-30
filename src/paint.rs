@@ -45,47 +45,107 @@ pub fn layers(doc: &Doc, c: &mut Canvas, letters: &dyn Fn(&Layer) -> Mask) {
 fn layer(l: &Layer, c: &mut Canvas, letters: &dyn Fn(&Layer) -> Mask) {
     let a = l.area();
     let half = l.size / 2.0;
+    // The part of the picture that an area of the layer covers, however the layer is turned.
+    let place = |a: Area| Area::around(&a.corners().map(|p| l.to_picture(p)));
+    let local = |p: Point| l.to_layer(p);
     match l.kind {
         Kind::Text => {
             if l.filled {
-                c.shape(a, contrast(l.color), |p| box_distance(p, a));
+                c.shape(place(a), contrast(l.color), |p| box_distance(local(p), a));
             }
-            c.letters(&letters(l), a.left.round() as i32, a.top.round() as i32, l.color);
+            write(c, l, (a.left, a.top), l.color, letters);
         }
         Kind::Number => {
             c.shape(a, l.color, |p| distance(p, a.center()) - a.width().min(a.height()) / 2.0);
-            let m = letters(l);
-            let (x, y) = a.center();
-            let (x, y) = (x - m.w as f32 / 2.0, y - m.h as f32 / 2.0);
-            c.letters(&m, x.round() as i32, y.round() as i32, contrast(l.color));
+            write_centered(c, l, contrast(l.color), letters);
+        }
+        Kind::Bubble => {
+            let all = Area::around(&[&l.handles()[..], &place(a).corners()[..]].concat());
+            let (ink, back) = if l.filled { (contrast(l.color), l.color) } else { (l.color, contrast(l.color)) };
+            c.shape(all, back, |p| bubble_distance(local(p), l));
+            if !l.filled {
+                let line = (l.size / 10.0).max(1.5);
+                c.shape(all, l.color, |p| {
+                    let d = bubble_distance(local(p), l);
+                    d.max(-d - line)
+                });
+            }
+            write_centered(c, l, ink, letters);
         }
         Kind::Line => path(c, &l.points, l.size, l.color),
-        Kind::Pen => path(c, &l.points, l.size, l.color),
+        Kind::Pen => path(c, &l.points.iter().map(|p| l.to_picture(*p)).collect::<Vec<_>>(), l.size, l.color),
         Kind::Arrow => arrow(c, l),
-        Kind::Box if l.filled => c.shape(a, l.color, |p| box_distance(p, a)),
-        Kind::Box => c.shape(a.grow(half), l.color, |p| {
+        Kind::Box if l.filled => c.shape(place(a), l.color, |p| box_distance(local(p), a)),
+        Kind::Box => c.shape(place(a.grow(half)), l.color, |p| {
+            let p = local(p);
             box_distance(p, a.grow(half)).max(-box_distance(p, a.grow(-half)))
         }),
-        Kind::Ellipse if l.filled => c.shape(a, l.color, |p| ellipse_distance(p, a)),
-        Kind::Ellipse => c.shape(a.grow(half), l.color, |p| ellipse_distance(p, a).abs() - half),
-        Kind::Highlight => c.each(a, |px| {
+        Kind::Ellipse if l.filled => c.shape(place(a), l.color, |p| ellipse_distance(local(p), a)),
+        Kind::Ellipse => c.shape(place(a.grow(half)), l.color, |p| ellipse_distance(local(p), a).abs() - half),
+        Kind::Highlight => {
             // Like a real marker: light things take its colour, dark things stay dark.
-            let part = |shift: u32| (*px >> shift & 255) * (l.color >> shift & 255) / 255 << shift;
-            *px = part(16) | part(8) | part(0);
-        }),
-        Kind::Blur => blur(c, a, l.size),
+            let marked = |px: u32| {
+                let part = |shift: u32| (px >> shift & 255) * (l.color >> shift & 255) / 255 << shift;
+                part(16) | part(8) | part(0)
+            };
+            if l.angle == 0.0 {
+                c.each(a, |px, _| *px = marked(*px));
+            } else {
+                c.each(place(a).grow(1.0), |px, p| {
+                    let cover = (0.5 - box_distance(local(p), a)).clamp(0.0, 1.0);
+                    *px = mix(*px, marked(*px), (cover * 255.0) as u32);
+                });
+            }
+        }
+        Kind::Blur if l.angle == 0.0 => blur(c, a, l.size, |_| true),
+        // Every pixel that the area touches at all is blurred completely.
+        Kind::Blur => blur(c, place(a).grow(1.0), l.size, |p| box_distance(local(p), a) < 0.75),
     }
+}
+
+fn write_centered(c: &mut Canvas, l: &Layer, color: u32, letters: &dyn Fn(&Layer) -> Mask) {
+    let m = letters(l);
+    let (x, y) = l.area().center();
+    let corner = (x - m.w as f32 / 2.0, y - m.h as f32 / 2.0);
+    if l.angle == 0.0 {
+        c.letters(&m, corner.0.round() as i32, corner.1.round() as i32, color);
+    } else {
+        write(c, l, corner, color, letters);
+    }
+}
+
+/// Puts the letters of a layer at a point of the layer, turned with it.
+fn write(c: &mut Canvas, l: &Layer, at: Point, color: u32, letters: &dyn Fn(&Layer) -> Mask) {
+    let m = letters(l);
+    if l.angle == 0.0 {
+        return c.letters(&m, at.0.round() as i32, at.1.round() as i32, color);
+    }
+    // Drawn larger first, as turning small letters would make them blurry.
+    const FINE: i32 = 3;
+    let fine = letters(&Layer { size: l.size * FINE as f32, ..l.clone() });
+    if m.w <= 0 || m.h <= 0 || fine.w <= 0 || fine.h <= 0 {
+        return;
+    }
+    let area = Area { left: at.0, top: at.1, right: at.0 + m.w as f32, bottom: at.1 + m.h as f32 };
+    let (sx, sy) = (fine.w as f32 / m.w as f32, fine.h as f32 / m.h as f32);
+    c.each(Area::around(&area.corners().map(|p| l.to_picture(p))).grow(1.0), |px, p| {
+        let mut sum = 0;
+        for i in 0..FINE * FINE {
+            let part = |i: i32| (i as f32 + 0.5) / FINE as f32 - 0.5;
+            let q = l.to_layer((p.0 + part(i % FINE), p.1 + part(i / FINE)));
+            let (x, y) = (((q.0 - at.0) * sx).floor() as i32, ((q.1 - at.1) * sy).floor() as i32);
+            if x >= 0 && y >= 0 && x < fine.w && y < fine.h {
+                sum += fine.cover[(y * fine.w + x) as usize] as u32;
+            }
+        }
+        *px = mix(*px, color, sum / (FINE * FINE) as u32);
+    });
 }
 
 /// Black or white, whichever can be read on this colour.
 pub fn contrast(color: u32) -> u32 {
     let light = (color >> 16 & 255) * 299 + (color >> 8 & 255) * 587 + (color & 255) * 114;
     if light > 150_000 { 0 } else { 0xff_ffff }
-}
-
-/// Distance to a box with sharp corners; negative inside.
-fn box_distance(p: Point, a: Area) -> f32 {
-    (a.left - p.0).max(p.0 - a.right).max(a.top - p.1).max(p.1 - a.bottom)
 }
 
 fn arrow(c: &mut Canvas, l: &Layer) {
@@ -107,14 +167,6 @@ fn arrow(c: &mut Canvas, l: &Layer) {
         let shaft = distance_to_line(p, from, neck) - l.size / 2.0;
         shaft.min(triangle_distance(p, tip, left, right))
     });
-}
-
-fn triangle_distance(p: Point, a: Point, b: Point, c: Point) -> f32 {
-    let edge = distance_to_line(p, a, b).min(distance_to_line(p, b, c)).min(distance_to_line(p, c, a));
-    let side = |a: Point, b: Point| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
-    let (x, y, z) = (side(a, b), side(b, c), side(c, a));
-    let inside = x >= 0.0 && y >= 0.0 && z >= 0.0 || x <= 0.0 && y <= 0.0 && z <= 0.0;
-    if inside { -edge } else { edge }
 }
 
 /// A round brush along a path.
@@ -141,7 +193,8 @@ fn path(c: &mut Canvas, points: &[Point], size: f32, color: u32) {
 
 /// Blurs an area so that it can't be made readable again: blocks of pixels are first replaced
 /// by their average, which really discards the detail, and then smoothed.
-fn blur(c: &mut Canvas, a: Area, strength: f32) {
+/// Only the pixels for which `wanted` is true change.
+fn blur(c: &mut Canvas, a: Area, strength: f32, wanted: impl Fn(Point) -> bool) {
     let Some((left, top, right, bottom)) = c.span(a) else { return };
     let (w, h, stride) = ((right - left) as usize, (bottom - top) as usize, c.w as usize);
     let block = (strength.round() as usize).max(2);
@@ -177,7 +230,9 @@ fn blur(c: &mut Canvas, a: Area, strength: f32) {
     for y in 0..h {
         for x in 0..w {
             let [r, g, b] = part[y * w + x];
-            c.px[at(x, y)] = r << 16 | g << 8 | b;
+            if wanted((left as f32 + x as f32 + 0.5, top as f32 + y as f32 + 0.5)) {
+                c.px[at(x, y)] = r << 16 | g << 8 | b;
+            }
         }
     }
 }
@@ -209,11 +264,13 @@ impl Canvas<'_> {
         (left < right && top < bottom).then_some((left, top, right, bottom))
     }
 
-    fn each(&mut self, a: Area, f: impl Fn(&mut u32)) {
+    fn each(&mut self, a: Area, f: impl Fn(&mut u32, Point)) {
         let Some((left, top, right, bottom)) = self.span(a) else { return };
         for y in top..bottom {
             let row = y as usize * self.w as usize;
-            self.px[row + left as usize..row + right as usize].iter_mut().for_each(&f);
+            for x in left..right {
+                f(&mut self.px[row + x as usize], (x as f32 + 0.5, y as f32 + 0.5));
+            }
         }
     }
 
@@ -336,10 +393,47 @@ mod tests {
     }
 
     #[test]
+    fn turned_layers_are_drawn_turned() {
+        let quarter = std::f32::consts::FRAC_PI_2;
+        // A wide bar turned upright, of every kind that fills its area.
+        for kind in [Kind::Box, Kind::Highlight, Kind::Blur, Kind::Ellipse, Kind::Text] {
+            let mut l = layer(kind, (10.0, 16.0), (50.0, 24.0));
+            (l.filled, l.color) = (true, 0xffff00);
+            l.turn_by(quarter);
+            let mut px: Vec<u32> = (0..W * H).map(|i| if (i % W + i / W) % 2 == 0 { 0xffffff } else { 0xf0f0f0 }).collect();
+            let before = px.clone();
+            let d = Doc { layers: vec![l], ..Doc::new(W, H) };
+            layers(&d, &mut Canvas { px: &mut px, w: W, h: H }, &|_| Mask { w: 2, h: 2, cover: vec![255; 4] });
+            for y in [3, 20, 36] {
+                assert_ne!(at(&px, 30, y), at(&before, 30, y), "{kind:?} {y}");
+            }
+            for x in [12, 22, 38, 48] {
+                assert_eq!(at(&px, x, 20), at(&before, x, 20), "{kind:?} {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn bubbles_have_a_box_and_a_tail() {
+        let mut l = layer(Kind::Bubble, (5.0, 5.0), (45.0, 20.0));
+        (l.points[2], l.filled) = ((30.0, 38.0), true);
+        let px = paint(vec![l.clone()], 0xffffff);
+        let red = [at(&px, 7, 12), at(&px, 40, 12), at(&px, 30, 24), at(&px, 30, 29)];
+        assert_eq!(red, [0xff0000; 4]);
+        assert_eq!([at(&px, 20, 30), at(&px, 40, 30), at(&px, 50, 12)], [0xffffff; 3]);
+        l.filled = false; // a line around it, and none between the box and the tail
+        let px = paint(vec![l], 0x123456);
+        assert_eq!([at(&px, 5, 12), at(&px, 12, 12), at(&px, 30, 20)], [0xff0000, 0xffffff, 0xffffff]);
+    }
+
+    #[test]
     fn layers_outside_the_picture_do_no_harm() {
         for (kind, _) in KINDS {
             for (a, b) in [((-50.0, -50.0), (-10.0, -10.0)), ((-20.0, -20.0), (200.0, 200.0)), ((5.0, 5.0), (5.0, 5.0)), ((90.0, 9.0), (70.0, 5.0))] {
-                paint(vec![layer(kind, a, b)], 0);
+                let mut l = layer(kind, a, b);
+                paint(vec![l.clone()], 0);
+                l.turn_by(0.7);
+                paint(vec![l], 0);
             }
         }
     }
