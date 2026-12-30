@@ -46,6 +46,10 @@ $r = Bar; Click ($r.Right - 120) ($r.T + 20); Start-Sleep -Milliseconds 2300; Cl
 Start-Sleep 4; Stop-Recording; Take sound 9
 Measure-Sync sound 'beeps=7', 'sync'
 
+'--- parts of it'
+Start-Process $exe -Wait -ArgumentList '--trim', "$out\sound.mp4", 'cut', '1.5-4.3', '6.1-8.9'; Get-Content "$out\cut.txt" -ErrorAction Ignore
+Measure-Sync cut 'beeps=4'
+
 '--- the sound switched off halfway'
 Record-Area; Start-Sleep 4; $r = Bar; Click ($r.L + 135) ($r.T + 20); Start-Sleep 4; Stop-Recording; Take switched 8
 Measure-Sync switched 'beeps=3', 'quiet-after=6'

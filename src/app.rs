@@ -2,11 +2,12 @@
 //! at startup, does all of it and doubles as the selection screen, so showing that is quick.
 
 use crate::recorder::{Event, Job, Recorder, Target};
+use crate::mf::SECOND;
 use crate::notice::Saved;
 use crate::overlay::{self, Picked, Picture};
 use crate::settings::{Format, Hotkey, Settings, ALT, CTRL, SHIFT};
 use crate::{
-    capture, desktop, editor, images, library, library_model, notice, output, pixels, record_bar, recorder, settings_window, startup,
+    capture, desktop, editor, images, library, library_model, notice, output, pixels, record_bar, recorder, settings_window, startup, trim, video_editor,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -150,6 +151,11 @@ fn run() -> Result<()> {
             }
             return Ok(());
         }
+        // `snapich.exe --trim video.mp4 name 0-1.5 3-4` saves two parts of a video as name.mp4, in the same folder.
+        if args.len() >= 5 && args[1] == "--trim" {
+            trim_and_exit(&args);
+            return Ok(());
+        }
         // `snapich.exe --record video.mp4 5` records the main screen for five seconds and exits.
         // With a window title as a fourth word, it records that window.
         if args.len() >= 4 && args[1] == "--record" {
@@ -168,7 +174,7 @@ fn run() -> Result<()> {
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            if settings_window::handles(&msg) || library::handles(&msg) || editor::handles(&msg) {
+            if settings_window::handles(&msg) || library::handles(&msg) || editor::handles(&msg) || video_editor::handles(&msg) {
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -198,6 +204,7 @@ fn stay_responsive() {
 /// Ends a recording and lets everything that is still being written finish.
 fn finish_work() {
     editor::save_now();
+    video_editor::stop();
     if let Some(r) = RECORDING.take() {
         r.recorder.stop();
         r.recorder.wait();
@@ -383,6 +390,15 @@ fn record_and_exit(args: &[String]) {
     let length = images::length(&video);
     let more = std::fs::OpenOptions::new().append(true).open(video.with_extension("txt"));
     let _ = more.map(|mut f| std::io::Write::write_all(&mut f, format!("thumbnail {small:?} length {length:?}\n").as_bytes()));
+}
+
+fn trim_and_exit(args: &[String]) {
+    let time = |s: &str| s.parse::<f64>().map(|t| (t * SECOND as f64) as i64).ok();
+    let pieces: Vec<_> = args[4..].iter().filter_map(|p| p.split_once('-').and_then(|(a, b)| Some((time(a)?, time(b)?)))).collect();
+    let file = PathBuf::from(&args[2]);
+    if let Err(e) = trim::save(&file, &args[3], &pieces, &Default::default()) {
+        let _ = std::fs::write(file.with_file_name(format!("{}.txt", args[3])), format!("{e:?}"));
+    }
 }
 
 fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -665,8 +681,8 @@ fn command(hwnd: HWND, id: usize) {
             Ok(dir) => open_path(&dir),
             Err(e) => notify(hwnd, &format!("Could not open the captures folder: {e}")),
         },
-        CMD_EDIT => editor::open_newest(),
-        CMD_QUIT if !editor::close() => {}
+        CMD_EDIT => video_editor::open_newest(),
+        CMD_QUIT if !editor::close() || !video_editor::close() => {}
         CMD_QUIT => {
             finish_work();
             unsafe { _ = DestroyWindow(hwnd) };

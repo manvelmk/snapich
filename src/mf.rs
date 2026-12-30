@@ -1,4 +1,4 @@
-//! Writing MP4 files with Media Foundation, the video system built into Windows.
+//! Reading and writing MP4 files with Media Foundation, the video system built into Windows.
 //!
 //! Its libraries are loaded when first needed: "N" editions of Windows come without them, and
 //! taking screenshots has to work there too.
@@ -9,10 +9,11 @@ use crate::mixer::RATE;
 use windows::core::{s, w, Error, Interface, Result, GUID, HRESULT, HSTRING, PCSTR, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
 /// Media Foundation counts time in units of 100 nanoseconds.
-pub const SECOND: i64 = 10_000_000;
+pub use crate::cuts::SECOND;
 
 type Create = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
 type CreateSized = unsafe extern "system" fn(u32, *mut *mut c_void) -> HRESULT;
@@ -20,6 +21,7 @@ type CreateAttributes = unsafe extern "system" fn(*mut *mut c_void, u32) -> HRES
 type CreateWriter =
     unsafe extern "system" fn(PCWSTR, *mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
 type CreateReader = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut *mut c_void) -> HRESULT;
+type CreateFile = unsafe extern "system" fn(i32, i32, i32, PCWSTR, *mut *mut c_void) -> HRESULT;
 
 /// Media Foundation, started for as long as this lives.
 pub struct Mf {
@@ -30,6 +32,7 @@ pub struct Mf {
     attributes: CreateAttributes,
     writer: CreateWriter,
     reader: CreateReader,
+    file: CreateFile,
 }
 
 unsafe fn created<T: Interface>(f: impl FnOnce(*mut *mut c_void) -> HRESULT) -> Result<T> {
@@ -65,14 +68,27 @@ impl Mf {
                 attributes: f!(plat, "MFCreateAttributes", CreateAttributes),
                 writer: f!(rw, "MFCreateSinkWriterFromURL", CreateWriter),
                 reader: f!(rw, "MFCreateSourceReaderFromURL", CreateReader),
+                file: f!(plat, "MFCreateFile", CreateFile),
             };
             startup(MF_VERSION, MFSTARTUP_FULL).ok()?;
             Ok(mf)
         }
     }
 
-    fn attributes(&self) -> Result<IMFAttributes> {
+    pub fn attributes(&self) -> Result<IMFAttributes> {
         unsafe { created(|p| (self.attributes)(p, 4)) }
+    }
+
+    /// Opens a file for playing.
+    pub fn file(&self, path: &Path) -> Result<IMFByteStream> {
+        let path = HSTRING::from(path);
+        let (read, exists, flags) = (MF_ACCESSMODE_READ.0, MF_OPENMODE_FAIL_IF_NOT_EXIST.0, MF_FILEFLAGS_NONE.0);
+        unsafe { created(|p| (self.file)(read, exists, flags, PCWSTR(path.as_ptr()), p)) }
+    }
+
+    fn open_reader(&self, path: &Path) -> Result<IMFSourceReader> {
+        let path = HSTRING::from(path);
+        unsafe { created(|p| (self.reader)(PCWSTR(path.as_ptr()), std::ptr::null_mut(), p)) }
     }
 
     fn open_writer(&self, path: &Path, container: &GUID) -> Result<IMFSinkWriter> {
@@ -122,9 +138,7 @@ impl Mf {
     /// that were cut off by a crash. Returns whether there is a sound track.
     pub fn rewrap(&self, from: &Path, to: &Path) -> Result<bool> {
         unsafe {
-            let from = HSTRING::from(from);
-            let reader: IMFSourceReader =
-                created(|p| (self.reader)(PCWSTR(from.as_ptr()), std::ptr::null_mut(), p))?;
+            let reader = self.open_reader(from)?;
             let writer = self.open_writer(to, &MFTranscodeContainerType_MPEG4)?;
             // For each stream: its number in the new file, and how far it has been copied.
             let mut streams = Vec::new();
@@ -173,19 +187,22 @@ impl Drop for Mf {
     }
 }
 
-/// Encodes frames into a fragmented MP4, which stays readable up to the last fragment if the
-/// program or the computer stops suddenly.
+/// Encodes frames and sound into an MP4.
 pub struct VideoWriter<'a> {
     mf: &'a Mf,
     writer: IMFSinkWriter,
     video: u32,
-    audio: u32,
+    /// None if the file gets no sound track.
+    audio: Option<u32>,
 }
 
 impl<'a> VideoWriter<'a> {
-    pub fn new(mf: &'a Mf, path: &Path, w: u32, h: u32, fps: u32) -> Result<Self> {
+    /// With `safe`, the file stays readable up to the last moments if the program or the computer
+    /// stops suddenly. Such a file is best turned into an ordinary one at the end.
+    pub fn new(mf: &'a Mf, path: &Path, (w, h): (u32, u32), fps: u32, sound: bool, safe: bool) -> Result<Self> {
         unsafe {
-            let writer = mf.open_writer(path, &MFTranscodeContainerType_FMPEG4)?;
+            let container = if safe { &MFTranscodeContainerType_FMPEG4 } else { &MFTranscodeContainerType_MPEG4 };
+            let writer = mf.open_writer(path, container)?;
             let out = mf.video_type(&MFVideoFormat_H264, w, h, fps)?;
             // Generous for screen content, where blurred text is what people notice.
             let bits = (w as u64 * h as u64 * fps as u64 * 8 / 100).clamp(2_000_000, 40_000_000);
@@ -206,10 +223,14 @@ impl<'a> VideoWriter<'a> {
             writer
                 .SetInputMediaType(stream, &input, &config)
                 .or_else(|_| writer.SetInputMediaType(stream, &input, None))?;
-            let aac = mf.audio_type(&MFAudioFormat_AAC, 1, 24_000)?; // 192 kbit/s
-            let audio = writer.AddStream(&aac)?;
-            let pcm = mf.audio_type(&MFAudioFormat_PCM, 4, RATE as u32 * 4)?;
-            writer.SetInputMediaType(audio, &pcm, None)?;
+            let mut audio = None;
+            if sound {
+                let aac = mf.audio_type(&MFAudioFormat_AAC, 1, 24_000)?; // 192 kbit/s
+                let stream = writer.AddStream(&aac)?;
+                let pcm = mf.audio_type(&MFAudioFormat_PCM, 4, RATE as u32 * 4)?;
+                writer.SetInputMediaType(stream, &pcm, None)?;
+                audio = Some(stream);
+            }
             writer.BeginWriting()?;
             Ok(VideoWriter { mf, writer, video: stream, audio })
         }
@@ -221,11 +242,9 @@ impl<'a> VideoWriter<'a> {
 
     /// Writes 16 bit stereo sound that starts at the given sample.
     pub fn write_sound(&self, at: i64, sound: &[i16]) -> Result<()> {
-        if sound.is_empty() {
-            return Ok(());
-        }
+        let Some(audio) = self.audio.filter(|_| !sound.is_empty()) else { return Ok(()) };
         let bytes: Vec<u8> = sound.iter().flat_map(|v| v.to_le_bytes()).collect();
-        self.write_sample(self.audio, &bytes, at * SECOND / RATE, sound.len() as i64 / 2 * SECOND / RATE)
+        self.write_sample(audio, &bytes, at * SECOND / RATE, sound.len() as i64 / 2 * SECOND / RATE)
     }
 
     fn write_sample(&self, stream: u32, data: &[u8], time: i64, duration: i64) -> Result<()> {
@@ -246,5 +265,144 @@ impl<'a> VideoWriter<'a> {
 
     pub fn finish(self) -> Result<()> {
         unsafe { self.writer.Finalize() }
+    }
+}
+
+/// How the decoder lays out its pictures.
+struct Layout {
+    /// The size including invisible edges, which video needs to be a multiple of 16.
+    rows: usize,
+    stride: usize,
+    /// The visible part: left, top, width and height.
+    visible: [usize; 4],
+}
+
+/// Decodes an MP4 into pictures as NV12, and sound as 16 bit stereo at `RATE`.
+pub struct VideoReader {
+    reader: IMFSourceReader,
+    layout: Layout,
+    pub size: (u32, u32),
+    pub fps: u32,
+    pub has_sound: bool,
+}
+
+const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+
+impl VideoReader {
+    pub fn open(mf: &Mf, path: &Path, sound: bool) -> Result<VideoReader> {
+        unsafe {
+            let reader = mf.open_reader(path)?;
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader.SetStreamSelection(VIDEO, true)?;
+            let rate = reader.GetNativeMediaType(VIDEO, 0)?.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(30 << 32 | 1);
+            let fps = ((rate >> 32) as f64 / (rate as u32).max(1) as f64).round().clamp(1.0, 240.0) as u32;
+            let t: IMFMediaType = created(|p| (mf.media_type)(p))?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            reader.SetCurrentMediaType(VIDEO, None, &t)?;
+            let has_sound = sound && reader.GetNativeMediaType(AUDIO, 0).is_ok();
+            if has_sound {
+                reader.SetStreamSelection(AUDIO, true)?;
+                let pcm = mf.audio_type(&MFAudioFormat_PCM, 4, RATE as u32 * 4)?;
+                reader.SetCurrentMediaType(AUDIO, None, &pcm).map_err(|e| {
+                    Error::new(e.code(), "The sound of this video is in a format that Snapich can't read.")
+                })?;
+            }
+            let layout = layout(&reader)?;
+            let [_, _, w, h] = layout.visible.map(|v| v as u32);
+            Ok(VideoReader { reader, layout, size: (w & !1, h & !1), fps, has_sound })
+        }
+    }
+
+    /// Goes to the last complete picture at or before a time, which can be some seconds earlier.
+    pub fn seek(&mut self, time: i64) -> Result<()> {
+        unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(time)) }
+    }
+
+    fn read(&mut self, stream: u32) -> Result<Option<(i64, IMFMediaBuffer)>> {
+        loop {
+            let (mut flags, mut time, mut sample) = (0, 0, None);
+            unsafe {
+                self.reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 && stream == VIDEO {
+                    self.layout = layout(&self.reader)?;
+                }
+                if let Some(s) = sample {
+                    return Ok(Some((time, s.ConvertToContiguousBuffer()?)));
+                }
+            }
+            if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32 != 0 {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// Reads the next picture into `to`, at `size` and without gaps. Returns its time, or None at the end.
+    pub fn picture(&mut self, to: &mut Vec<u8>) -> Result<Option<i64>> {
+        let Some((time, buffer)) = self.read(VIDEO)? else { return Ok(None) };
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let Layout { rows, visible: [left, top, ..], .. } = self.layout;
+        to.resize(w * h * 3 / 2, 0);
+        // Copies the brightness, then the colour at half height.
+        let mut copy = |from: *const u8, stride: usize, room: usize| {
+            if left + w > stride || stride * (rows + (top + h) / 2) > room {
+                return Err(Error::new(E_FAIL, "The pictures of this video have an unknown layout."));
+            }
+            for y in 0..h * 3 / 2 {
+                let row = if y < h { top + y } else { rows + top / 2 + (y - h) };
+                unsafe { std::ptr::copy_nonoverlapping(from.add(row * stride + left), to[y * w..].as_mut_ptr(), w) };
+            }
+            Ok(())
+        };
+        unsafe {
+            if let Ok(flat) = buffer.cast::<IMF2DBuffer>() {
+                let (mut from, mut pitch) = (std::ptr::null_mut(), 0);
+                flat.Lock2D(&mut from, &mut pitch)?;
+                let result = if pitch > 0 { copy(from, pitch as usize, usize::MAX) } else { Err(E_UNEXPECTED.into()) };
+                flat.Unlock2D()?;
+                result?;
+            } else {
+                let (mut from, mut length) = (std::ptr::null_mut(), 0);
+                buffer.Lock(&mut from, None, Some(&mut length))?;
+                let result = copy(from, self.layout.stride, length as usize);
+                buffer.Unlock()?;
+                result?;
+            }
+        }
+        Ok(Some(time))
+    }
+
+    /// The next bit of sound and its time, or None at the end.
+    pub fn sound(&mut self) -> Result<Option<(i64, Vec<i16>)>> {
+        let Some((time, buffer)) = self.read(AUDIO)? else { return Ok(None) };
+        unsafe {
+            let (mut from, mut length) = (std::ptr::null_mut(), 0);
+            buffer.Lock(&mut from, None, Some(&mut length))?;
+            let bytes = std::slice::from_raw_parts(from, length as usize & !3);
+            let sound = bytes.chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+            buffer.Unlock()?;
+            Ok(Some((time, sound)))
+        }
+    }
+}
+
+fn layout(reader: &IMFSourceReader) -> Result<Layout> {
+    unsafe {
+        let t = reader.GetCurrentMediaType(VIDEO)?;
+        let size = t.GetUINT64(&MF_MT_FRAME_SIZE)?;
+        let (w, h) = ((size >> 32) as usize, size as u32 as usize);
+        let stride = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(w, |s| s as i32 as usize);
+        // An offset is a fraction and a whole number, each of two bytes, then follows the size.
+        let mut area = [0u8; 16];
+        let visible = match t.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut area, None) {
+            Ok(()) => {
+                let offset = |i: usize| i16::from_le_bytes([area[i + 2], area[i + 3]]).max(0) as usize & !1;
+                let length = |i: usize| u32::from_le_bytes(area[i..i + 4].try_into().unwrap()) as usize;
+                [offset(0), offset(4), length(8).min(w), length(12).min(h)]
+            }
+            Err(_) => [0, 0, w, h],
+        };
+        Ok(Layout { rows: h, stride, visible })
     }
 }

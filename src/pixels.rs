@@ -172,6 +172,29 @@ pub fn shrink(rgb: &[u8], w: i32, h: i32, room: (i32, i32)) -> (Vec<u32>, i32, i
     (out, sw as i32, sh as i32)
 }
 
+/// The same for a video picture as `bgra_to_nv12` makes it.
+pub fn shrink_nv12(nv12: &[u8], w: usize, h: usize, room: (i32, i32)) -> (Vec<u32>, i32, i32) {
+    let scale = (room.0 as f64 / w as f64).min(room.1 as f64 / h as f64).min(1.0);
+    let small = |v: usize| ((v as f64 * scale).round() as usize).max(1);
+    let (sw, sh) = (small(w), small(h));
+    let (luma, chroma) = nv12.split_at(w * h);
+    let mut out = Vec::with_capacity(sw * sh);
+    for y in 0..sh {
+        let (top, bottom) = (y * h / sh, ((y + 1) * h / sh).max(y * h / sh + 1));
+        for x in 0..sw {
+            let (left, right) = (x * w / sw, ((x + 1) * w / sw).max(x * w / sw + 1));
+            let sum: u32 = (top..bottom).flat_map(|r| &luma[r * w + left..r * w + right]).map(|v| *v as u32).sum();
+            let brightness = sum as f32 / ((right - left) * (bottom - top)) as f32;
+            let at = (top + bottom) / 4 * w + (left + right) / 4 * 2;
+            let [u, v] = [at, at + 1].map(|i| chroma[i.min(chroma.len() - 1)] as f32 - 128.0);
+            let l = (brightness - 16.0) * 1.1644;
+            let color = [l + 1.7927 * v, l - 0.2132 * u - 0.5329 * v, l + 2.1124 * u].map(|c| c.round().clamp(0.0, 255.0) as u32);
+            out.push(color[0] << 16 | color[1] << 8 | color[2]);
+        }
+    }
+    (out, sw as i32, sh as i32)
+}
+
 pub fn encode_png(rgb: &[u8], w: i32, h: i32) -> Result<Vec<u8>, png::EncodingError> {
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
@@ -204,6 +227,19 @@ mod tests {
         assert_eq!(video_size(5120, 1440), (4096, 1152));
         assert_eq!(video_size(1440, 2560), (1440, 2560));
         assert_eq!(video_size(10, 10), (64, 64));
+    }
+
+    #[test]
+    fn small_video_pictures_keep_their_colours() {
+        let row = [[0xffffff; 8], [0; 8], [0xff0000; 8], [0x0000ff; 8]].concat();
+        let mut nv12 = Vec::new();
+        bgra_to_nv12(&row.repeat(16), 32, 16, &mut nv12);
+        let (small, w, h) = shrink_nv12(&nv12, 32, 16, (4, 100));
+        assert_eq!((w, h), (4, 2));
+        for (got, want) in small.iter().zip([0xffffff, 0, 0xff0000, 0x0000ff].repeat(2)) {
+            let off = (0..3).map(|i| ((got >> (i * 8) & 255) as i32 - (want >> (i * 8) & 255) as i32).abs()).max();
+            assert!(off <= Some(3), "{got:06x} instead of {want:06x}");
+        }
     }
 
     #[test]

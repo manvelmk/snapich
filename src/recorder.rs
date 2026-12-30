@@ -192,7 +192,7 @@ fn record(job: &Job, shared: &Shared, problem: impl Fn(String) + Send + 'static)
     let (w, h) = source.size();
     let (vw, vh) = pixels::video_size(w, h);
     let mut stats = Stats { size: (vw, vh), method: source.method(), ..Default::default() };
-    let writer = VideoWriter::new(&mf, work_file, vw as u32, vh as u32, fps)?;
+    let writer = VideoWriter::new(&mf, work_file, (vw as u32, vh as u32), fps, true, true)?;
 
     let mut clean = Bitmap::new(w, h)?; // the picture without the mouse pointer
     let mut frame = Bitmap::new(vw, vh)?; // what goes into the video

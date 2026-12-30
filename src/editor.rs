@@ -8,7 +8,7 @@ use crate::doc::*;
 use crate::library_model::check_name;
 use crate::paint::{self, Canvas, Mask};
 use crate::pixels::{self, Rect};
-use crate::{app, desktop, images, library, output, project};
+use crate::{desktop, images, library, output, project};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use windows::core::{s, w, Error, Result, BOOL, HSTRING, PCWSTR};
@@ -2012,12 +2012,4 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
-}
-
-/// Opens the newest image, for the tray menu.
-pub fn open_newest() {
-    match app::captures_dir().ok().and_then(|d| library::newest_image(&d)) {
-        Some(path) => open(&path),
-        None => app::message(&app::how_to_capture(), MB_ICONINFORMATION),
-    }
 }

@@ -6,7 +6,7 @@
 use crate::images;
 use crate::library_model::{check_name, clock_text, file_drop, matches, Slots};
 use crate::overlay::{draw_text, text_width};
-use crate::{app, desktop, editor, output, pixels};
+use crate::{app, desktop, editor, output, pixels, video_editor};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::os::windows::ffi::OsStrExt;
@@ -318,8 +318,8 @@ fn scan(dir: &Path) -> Vec<Entry> {
     files
 }
 
-pub fn newest_image(dir: &Path) -> Option<PathBuf> {
-    scan(dir).into_iter().find(|e| !e.is_video()).map(|e| e.path)
+pub fn newest(dir: &Path) -> Option<PathBuf> {
+    scan(dir).into_iter().next().map(|e| e.path)
 }
 
 /// Rereads the folder and shows it, keeping the selection.
@@ -419,8 +419,7 @@ fn update_status() {
         let _ = ShowWindow(item(LIST), if empty.is_empty() { SW_SHOW } else { SW_HIDE });
         for (id, ..) in BUTTONS {
             let on = match id {
-                RENAME | SHOW => chosen.len() == 1,
-                EDIT => chosen.len() == 1 && !chosen[0].is_video(),
+                RENAME | SHOW | EDIT => chosen.len() == 1,
                 _ => !chosen.is_empty(),
             };
             let _ = EnableWindow(item(id), on);
@@ -577,7 +576,7 @@ fn command(id: i32) {
     let Some(first) = chosen.first() else { return };
     match id {
         OPEN => chosen.iter().take(10).for_each(|e| app::open_path(&e.path)),
-        EDIT if chosen.len() == 1 && !first.is_video() => editor::open(&first.path),
+        EDIT if chosen.len() == 1 => video_editor::open_any(&first.path),
         EDIT => command(OPEN),
         COPY => copy(&chosen),
         RENAME if chosen.len() == 1 => {
@@ -695,15 +694,16 @@ fn context_menu(hwnd: HWND) {
     }
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
+        let video = chosen[0].is_video();
         for (id, text) in [
-            (EDIT, w!("Edit\tEnter")),
-            (OPEN, w!("Open in another app")),
+            (EDIT, if video { w!("Edit") } else { w!("Edit\tEnter") }),
+            (OPEN, if video { w!("Open in another app\tEnter") } else { w!("Open in another app") }),
             (COPY, w!("Copy\tCtrl+C")),
             (RENAME, w!("Rename\tF2")),
             (SHOW, w!("Show in folder")),
             (DELETE, w!("Delete\tDel")),
         ] {
-            let off = chosen.len() > 1 && matches!(id, RENAME | SHOW | EDIT) || id == EDIT && chosen[0].is_video();
+            let off = chosen.len() > 1 && matches!(id, RENAME | SHOW | EDIT);
             let _ = AppendMenuW(menu, if off { MF_GRAYED } else { MF_STRING }, id as usize, text);
         }
         let p = desktop::cursor();
@@ -770,7 +770,8 @@ fn notify(lp: LPARAM) -> LRESULT {
             });
         }
         LVN_ITEMCHANGED | LVN_ODSTATECHANGED => update_status(),
-        LVN_ITEMACTIVATE => command(EDIT),
+        // Videos are more often watched than cut.
+        LVN_ITEMACTIVATE => command(if selected().first().is_some_and(|e| e.is_video()) { OPEN } else { EDIT }),
         LVN_ENDLABELEDITW => {
             let it = unsafe { &(*(lp.0 as *const NMLVDISPINFOW)).item };
             if !it.pszText.is_null() {

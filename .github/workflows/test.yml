@@ -15,6 +15,9 @@ jobs:
           persist-credentials: false
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - name: Cut video
+        shell: pwsh
+        run: tests/trim.ps1 target/release/snapich.exe recordings
       - name: Edit images
         shell: pwsh
         run: tests/editor.ps1 target/release/snapich.exe
@@ -28,3 +31,6 @@ jobs:
       - name: Record sound
         shell: pwsh
         run: tests/sound.ps1 target/release/snapich.exe recordings
+      - name: Cut video, with sound
+        shell: pwsh
+        run: tests/trim.ps1 target/release/snapich.exe recordings

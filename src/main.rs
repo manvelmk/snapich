@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
 
+#[cfg_attr(not(windows), allow(dead_code))]
+mod cuts;
 mod library_model;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod doc;
@@ -36,6 +38,8 @@ mod output;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
+mod player;
+#[cfg(windows)]
 mod record_bar;
 #[cfg(windows)]
 mod recorder;
@@ -43,6 +47,10 @@ mod recorder;
 mod settings_window;
 #[cfg(windows)]
 mod startup;
+#[cfg(windows)]
+mod trim;
+#[cfg(windows)]
+mod video_editor;
 
 #[cfg(windows)]
 fn main() {
