@@ -97,6 +97,8 @@ pub struct Stats {
     pub encode_ms: f64,
     /// Seconds of sound from the computer and from the microphone.
     pub sound: [f64; 2],
+    /// How long after it was heard, by the device's own account, sound arrived here. Milliseconds.
+    pub sound_lag: [f64; 2],
 }
 
 impl Recorder {
@@ -144,6 +146,7 @@ struct Sound {
     /// Sound from before this frame belongs to a pause.
     from: i64,
     heard: [i64; 2],
+    lag: [(f64, u32); 2],
 }
 
 const SOUND_DELAY: i64 = SECOND / 4;
@@ -152,12 +155,14 @@ impl Sound {
     fn start(shared: &Shared, problem: impl Fn(String) + Send + 'static) -> Sound {
         let (sender, packets) = channel();
         let listener = Listener::start(shared.sound.clone(), sender, problem);
-        Sound { mixer: Mixer::default(), packets, _listener: listener, from: 0, heard: [0; 2] }
+        Sound { mixer: Mixer::default(), packets, _listener: listener, from: 0, heard: [0; 2], lag: [(0.0, 0); 2] }
     }
     /// Takes in what was heard since the last call. `start` is when the video began, moved by
     /// the pauses, and `until` the frame where a pause began.
     fn collect(&mut self, start: i64, until: i64) {
         while let Ok(p) = self.packets.try_recv() {
+            let lag = &mut self.lag[p.track];
+            *lag = (lag.0 + p.lag as f64 / 10_000.0, lag.1 + 1);
             self.heard[p.track] += p.sound.len() as i64;
             self.mixer.add(p.track, frames(p.time - start), &p.sound, self.from, until);
         }
@@ -269,6 +274,7 @@ fn record(job: &Job, shared: &Shared, problem: impl Fn(String) + Send + 'static)
     }
     let failure = failure.or(sound.write(&writer, end).err()).or(writer.finish().err());
     stats.sound = sound.heard.map(|n| n as f64 / RATE as f64);
+    stats.sound_lag = sound.lag.map(|(sum, n)| sum / n.max(1) as f64);
     drop(sound);
     drop(source);
     // Whatever went wrong, keep what there is. If this fails, the next start tries again.

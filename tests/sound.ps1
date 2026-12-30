@@ -59,8 +59,8 @@ $app.Kill(); Start-Sleep 1
 
 '--- both, straight from the command line'
 Start-Process $exe -Wait -ArgumentList '--record', "$out\both.mp4", '5', 'Flash', 'mic'
-Get-Content "$out\both.txt" | Select-String 'Problem|sound|late|^\s+[\d.]+,'
-Measure-Sync both 'beeps=3'
+Get-Content "$out\both.txt" 
+Measure-Sync both 'beeps=3', 'echo'
 
 $scene.Kill()
 if ($failed) { ''; 'FAILED:'; $failed; exit 1 }

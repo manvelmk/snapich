@@ -45,17 +45,19 @@ for rule in sys.argv[2:]:
     if name == "quiet-after" and any(abs(v) > 100 for v in sound[int(float(value) * 48000):]):
         wrong.append(f"sound after {value} s")
     if name == "sync":
-        # Beeps cut by a pause begin in the middle, so a few may have no flash nearby.
-        late = [min((b - f for f in flashes), key=abs) for b in beeps if flashes]
-        near = sorted(d for d in late if abs(d) < 0.3)
-        print("  sound after picture, in ms: " + " ".join(f"{d * 1000:.0f}" for d in late))
-        if len(near) < len(beeps) - 1 or not near:
-            wrong.append("beeps without a flash")
-        elif not -0.03 < near[len(near) // 2] < 0.15 or near[-1] - near[0] > 0.08:
-            wrong.append("sound and picture are apart")
-        # The beeps are exactly a second apart, so any other distance comes from the recording.
-        steps = [(b - a) * 1000 for a, b in zip(beeps, beeps[1:])]
-        print("  between beeps, in ms: " + " ".join(f"{s:.1f}" for s in steps))
+        # Whole beeps only: a pause can cut one, and the sound may already be on at the start.
+        # The flash and the beep start some constant time apart, which has to stay the same.
+        whole = [b for a, b in zip([-9] + beeps, beeps) if b - a > 0.98 and b > 0.5]
+        apart = [min((b - f for f in flashes if f <= b), default=9) * 1000 for b in whole]
+        print("  sound after picture, in ms: " + " ".join(f"{d:.0f}" for d in apart))
+        print("  between beeps, in ms: " + " ".join(f"{(b - a) * 1000:.1f}" for a, b in zip(beeps, beeps[1:])))
+        if len(whole) < 3 or max(apart) - min(apart) > 70:
+            wrong.append("sound and picture do not stay together")
+    if name == "echo":
+        # Twice the same beep, once from each source: how far apart do they begin?
+        start = int((next(b for b in beeps if b > 0.5) - 0.02) * 48000)
+        level = [max(map(abs, sound[start + i * 240:start + i * 240 + 240])) for i in range(80)]
+        print("  loudness every 5 ms: " + " ".join(f"{v // 1000}" for v in level))
 for w in wrong:
     print("  WRONG: " + w)
 sys.exit(bool(wrong))

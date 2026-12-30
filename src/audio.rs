@@ -23,6 +23,8 @@ pub const MICROPHONE: usize = 1;
 pub struct Packet {
     pub track: usize,
     pub time: i64,
+    /// How long ago its last sample was heard when it arrived.
+    pub lag: i64,
     pub sound: Vec<[f32; 2]>,
 }
 
@@ -137,12 +139,14 @@ impl Source {
                 self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut time))?;
                 let has = |f: _AUDCLNT_BUFFERFLAGS| flags & f.0 as u32 != 0;
                 let mut time = time as i64;
+                let long = frames as i64 * crate::mf::SECOND / crate::mixer::RATE;
+                let arrived = crate::recorder::clock() - long;
                 if has(AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) || time == 0 {
-                    time = crate::recorder::clock() - frames as i64 * crate::mf::SECOND / crate::mixer::RATE;
+                    time = arrived;
                 }
                 if !has(AUDCLNT_BUFFERFLAGS_SILENT) && !data.is_null() {
                     let sound = std::slice::from_raw_parts(data.cast::<[f32; 2]>(), frames as usize).to_vec();
-                    let _ = to.send(Packet { track, time, sound });
+                    let _ = to.send(Packet { track, time, lag: arrived - time, sound });
                 }
                 self.capture.ReleaseBuffer(frames)?;
             }
