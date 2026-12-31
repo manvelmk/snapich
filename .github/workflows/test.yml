@@ -1,5 +1,5 @@
 name: Test
-# This takes about ten minutes, so it runs before a release, when the changes go to main, or when started by hand.
+# This takes about six minutes, so it runs before a release, when the changes go to main, or when started by hand.
 on:
   workflow_dispatch:
   push:
@@ -7,8 +7,9 @@ on:
   pull_request:
 permissions:
   contents: read
+# Two halves at the same time. A failed step does not hide what the next ones would say.
 jobs:
-  windows:
+  edit:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -18,21 +19,35 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Cut video
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: tests/trim.ps1 target/release/snapich.exe recordings
       - name: Edit images
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: tests/editor.ps1 target/release/snapich.exe
+  record:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked
       - name: Record video
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: tests/record.ps1 target/release/snapich.exe recordings
       # These machines have no sound card, so the steps above also show that recording works without.
       - name: Install a virtual sound card
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: tests/install-sound.ps1
       - name: Record sound
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: tests/sound.ps1 target/release/snapich.exe recordings
       - name: Cut video, with sound
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: tests/trim.ps1 target/release/snapich.exe recordings

@@ -46,7 +46,8 @@ function Shows([string]$what, [int]$second) {
 }
 Shows 'first picture' 0
 $s = Shade (X 10.5) $strip; "  timeline at 10.5 s: $s, wanted $(Light 10)"; if ([math]::Abs($s - (Light 10)) -gt 12) { $failed += 'no pictures on the timeline' }
-foreach ($s in (6, 1, 11, 4, 9, 3, 8, 5, 7, 2) * 3) { Move-To (X ($s + 0.5)) $strip; Button 2; Button 4; Shows "at $s.5 s" $s }
+foreach ($s in (6, 1, 11, 4, 9, 3, 8, 5, 7, 2) * 6) { Move-To (X ($s + 0.5)) $strip; Button 2; Button 4; Shows "at $s.5 s" $s }
+Start-Sleep 1; Shows 'a second later' 2
 $w = [Diagnostics.Stopwatch]::StartNew(); Press 0x20; Start-Sleep -Milliseconds 1300; $v = Video; Press 0x20
 "  after playing for 2 s from 2.5 s: $v"; if ($v -lt (Light 3) - 8 -or $v -gt (Light 5) + 8) { $failed += 'it does not play' }
 

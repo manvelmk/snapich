@@ -372,7 +372,7 @@ fn play() {
 
 fn pause() {
     with(|e| {
-        if let Some(p) = e.player.as_ref().filter(|_| e.playing) {
+        if let Some(p) = e.player.as_mut().filter(|_| e.playing) {
             p.pause();
         }
         e.playing = false;
@@ -432,6 +432,7 @@ fn player_event(event: MF_MEDIA_ENGINE_EVENT) {
         MF_MEDIA_ENGINE_EVENT_ENDED => {
             with(|e| {
                 if e.playing {
+                    e.player.iter_mut().for_each(|p| p.pause());
                     e.at = e.cuts.pieces.last().unwrap().1;
                     e.playing = false;
                 }
