@@ -6,7 +6,7 @@ use crate::cuts::{handle_at, handle_size, time_text, Cuts, Edge, Next, SECOND};
 use crate::paint::mix;
 use crate::player::Player;
 use crate::pixels::Rect;
-use crate::trim::{self, Progress, Small};
+use crate::trim::{self, Progress, Small, Still, Stills};
 use crate::{app, desktop, images, library, library_model, output};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const WM_PLAYER: u32 = WM_APP + 1;
 const WM_PICTURE: u32 = WM_APP + 2;
 const WM_DONE: u32 = WM_APP + 3;
+const WM_STILL: u32 = WM_APP + 4;
 const TICK: usize = 1;
 
 // Sizes at 100% scaling.
@@ -76,8 +77,13 @@ struct Saving {
 
 struct Editor {
     hwnd: HWND,
-    /// Where the video is shown.
+    /// Where the video plays. Hidden while it is paused, when a still picture takes its place.
     screen: HWND,
+    moving: bool,
+    stills: Option<Stills>,
+    still: Option<Bitmap>,
+    /// The time of the still picture that was asked for last.
+    asked: i64,
     dpi: i32,
     font: HFONT,
     path: PathBuf,
@@ -186,6 +192,10 @@ fn create(path: &Path) -> Result<()> {
         ED.set(Some(Editor {
             hwnd,
             screen,
+            moving: false,
+            stills: None,
+            still: None,
+            asked: 0,
             dpi,
             font: HFONT::default(),
             path: path.into(),
@@ -217,6 +227,16 @@ fn create(path: &Path) -> Result<()> {
             Err(e) => no_player(&e.message()),
         }
         let (target, path) = (hwnd.0 as isize, path.to_path_buf());
+        let stills = Stills::new(path.clone(), move |still| {
+            let data = Box::into_raw(Box::new(still));
+            if PostMessageW(Some(HWND(target as *mut _)), WM_STILL, WPARAM(0), LPARAM(data as isize)).is_err() {
+                drop(Box::from_raw(data)); // the window is gone
+            }
+        });
+        with(|e| {
+            e.stills = Some(stills);
+            e.show_still();
+        });
         let room = (240 * dpi / 96, STRIP * dpi / 96);
         std::thread::spawn(move || {
             let show = |fps: u32, time: i64, picture: Small| {
@@ -358,8 +378,9 @@ fn play() {
             Next::Jump(t) => t,
             Next::End => e.cuts.pieces[0].0,
         };
-        if from != e.at {
-            e.at = from;
+        e.at = from;
+        // Going on from where it was paused needs no jump.
+        if (p.time() - from).abs() > e.step {
             p.seek(from);
         }
         p.play();
@@ -374,6 +395,7 @@ fn pause() {
     with(|e| {
         if let Some(p) = e.player.as_mut().filter(|_| e.playing) {
             p.pause();
+            e.show_still();
         }
         e.playing = false;
     });
@@ -384,12 +406,20 @@ fn pause() {
 fn tick() {
     let busy = with(|e| {
         let saving = e.saving.is_some();
-        let Some(p) = &mut e.player else { return saving };
-        let seeking = p.go_on();
-        if e.playing && !seeking {
+        let Some(p) = e.player.as_mut().filter(|_| e.playing) else { return saving };
+        if !p.go_on() {
             let t = p.time();
             match e.cuts.next(t) {
-                Next::Play => e.at = t,
+                Next::Play => {
+                    // The first pictures after a jump can still be old ones.
+                    if !e.moving && t > e.at + 2 * e.step {
+                        e.moving = true;
+                        unsafe { _ = ShowWindow(e.screen, SW_SHOWNA) };
+                    }
+                    if e.moving {
+                        e.at = t;
+                    }
+                }
                 Next::Jump(to) => {
                     e.at = to;
                     p.seek(to);
@@ -398,11 +428,12 @@ fn tick() {
                     p.pause();
                     e.playing = false;
                     e.at = e.cuts.pieces.last().unwrap().1;
+                    e.show_still();
                 }
             }
             e.show_line();
         }
-        e.playing || seeking || saving
+        e.playing || saving
     });
     if busy == Some(false) {
         if let Some(hwnd) = window() {
@@ -410,6 +441,31 @@ fn tick() {
                 let _ = KillTimer(Some(hwnd), TICK);
             }
         }
+    }
+    repaint();
+}
+
+fn got_still(still: Result<Still>) {
+    let first = with(|e| match still {
+        Ok(Still { time, size, picture: (pixels, w, h) }) => {
+            let Ok(mut b) = Bitmap::new(w, h) else { return false };
+            b.pixels_mut().copy_from_slice(&pixels);
+            e.still = Some(b);
+            if e.moving && !e.playing && time == e.asked {
+                e.moving = false;
+                unsafe { _ = ShowWindow(e.screen, SW_HIDE) };
+            }
+            e.size.replace(size).is_none()
+        }
+        Err(why) => {
+            if e.note.is_empty() {
+                e.note = format!("Windows can't show the pictures of this video. {}", why.message()).trim().into();
+            }
+            false
+        }
+    });
+    if first == Some(true) {
+        place_screen();
     }
     repaint();
 }
@@ -422,19 +478,17 @@ fn player_event(event: MF_MEDIA_ENGINE_EVENT) {
                 let p = e.player.as_mut()?;
                 p.size(&mut w, &mut h);
                 e.size = Some((w, h)).filter(|s| s.0 > 0 && s.1 > 0);
-                p.seek(e.at); // shows the first picture
                 Some(())
             });
             place_screen();
-            tick_on();
         }
-        MF_MEDIA_ENGINE_EVENT_SEEKED => tick_on(),
         MF_MEDIA_ENGINE_EVENT_ENDED => {
             with(|e| {
                 if e.playing {
                     e.player.iter_mut().for_each(|p| p.pause());
                     e.at = e.cuts.pieces.last().unwrap().1;
                     e.playing = false;
+                    e.show_still();
                 }
             });
             repaint();
@@ -446,13 +500,17 @@ fn player_event(event: MF_MEDIA_ENGINE_EVENT) {
 
 /// Puts the video in the middle of its room, in its own shape.
 fn place_screen() {
-    let Some((screen, r)) = with(|e| (e.screen, e.size.filter(|_| e.player.is_some()).map(|s| e.fitted(s)))) else { return };
+    let Some((screen, r)) = with(|e| (e.screen, e.size.map(|s| e.fitted(s)))) else { return };
     unsafe {
         if let Some(r) = r {
             let _ = MoveWindow(screen, r.left, r.top, r.width(), r.height(), true);
-            with(|e| e.player.iter().for_each(|p| p.resized()));
+            with(|e| {
+                e.player.iter().for_each(|p| p.resized());
+                if !e.playing {
+                    e.show_still(); // in the new size
+                }
+            });
         }
-        let _ = ShowWindow(screen, if r.is_some() { SW_SHOWNA } else { SW_HIDE });
     }
 }
 
@@ -507,7 +565,6 @@ fn act(action: Action) {
 /// Moves the red line and shows the picture there.
 fn go_to(t: i64) {
     with(|e| e.go_to(t));
-    tick_on();
     repaint();
 }
 
@@ -568,11 +625,15 @@ impl Editor {
 
     fn go_to(&mut self, t: i64) {
         self.at = t.clamp(0, self.cuts.length);
-        // There is no picture at the very end.
-        let shown = self.at.min(self.cuts.length - self.step).max(0);
-        if let Some(p) = &mut self.player {
-            p.seek(shown);
-        }
+        self.show_still();
+    }
+
+    /// Asks for the picture at the red line.
+    fn show_still(&mut self) {
+        // There is none at the very end.
+        self.asked = self.at.min(self.cuts.length - self.step).max(0);
+        let r = self.room();
+        self.stills.iter().for_each(|s| s.show(self.asked, (r.width(), r.height())));
     }
 
     /// Moves the visible part of the timeline if the red line has left it.
@@ -664,6 +725,13 @@ impl Editor {
         fill(back.dc, Rect { left: 0, top: 0, right: w, bottom: h }, 0xf7f7f7);
         let room = self.room();
         fill(back.dc, room, 0x202020);
+        if let (Some(p), Some(size)) = (&self.still, self.size) {
+            let r = self.fitted(size);
+            unsafe {
+                SetStretchBltMode(back.dc, HALFTONE);
+                let _ = StretchBlt(back.dc, r.left, r.top, r.width(), r.height(), Some(p.dc), 0, 0, p.w, p.h, SRCCOPY);
+            }
+        }
 
         for b in self.buttons() {
             let color = match (b.on && b.enabled, b.enabled && self.hover == Some(b.action)) {
@@ -918,7 +986,6 @@ fn mouse_move(p: (i32, i32)) {
         true
     });
     if dragging == Some(true) {
-        tick_on();
         repaint();
     } else if let Some(hwnd) = window() {
         let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
@@ -1071,6 +1138,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 repaint();
             }
         }
+        WM_STILL => got_still(*unsafe { Box::from_raw(lp.0 as *mut _) }),
         WM_DONE => saved(*unsafe { Box::from_raw(lp.0 as *mut _) }),
         WM_CLOSE => _ = close(),
         WM_DESTROY => {

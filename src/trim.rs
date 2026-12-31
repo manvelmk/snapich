@@ -5,9 +5,14 @@ use crate::mixer::RATE;
 use crate::{output, pixels};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use windows::core::{Error, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+/// Times this close to each other are the same.
+const ROUNDED: i64 = SECOND / 1000;
 
 /// Shared with the thread that writes.
 #[derive(Default)]
@@ -64,7 +69,8 @@ fn write(from: &Path, to: &Path, pieces: &[(i64, i64)], progress: &Progress) -> 
                 let time = reader.picture(&mut next)?;
                 let until = time.unwrap_or(end).min(end);
                 // One from before the start only matters if it is still there at the start.
-                if let Some(at) = since.map(|t: i64| t.max(start)).filter(|at| until > *at) {
+                // Times are rounded, so one for less than a millisecond does not belong there.
+                if let Some(at) = since.map(|t: i64| t.max(start)).filter(|at| until - at > ROUNDED) {
                     writer.write(&shown, before + at - start, until - at)?;
                 }
                 std::mem::swap(&mut shown, &mut next);
@@ -157,4 +163,104 @@ pub fn strip(path: &Path, length: i64, count: i64, room: (i32, i32), show: impl 
         }
     }
     Ok(())
+}
+
+/// Finds single pictures on a thread of its own, for a video that is paused.
+pub struct Stills {
+    order: Arc<(Mutex<Order>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Order {
+    /// The newest wish. Dragging asks for more than can be shown.
+    wanted: Option<(i64, (i32, i32))>,
+    stop: bool,
+}
+
+pub struct Still {
+    /// The time that was asked for.
+    pub time: i64,
+    /// The size of the video, which the picture may be smaller than.
+    pub size: (i32, i32),
+    pub picture: Small,
+}
+
+impl Stills {
+    pub fn new(path: PathBuf, send: impl Fn(Result<Still>) + Send + 'static) -> Stills {
+        let order: Arc<(Mutex<Order>, Condvar)> = Arc::default();
+        let theirs = order.clone();
+        let thread = std::thread::spawn(move || {
+            if let Err(e) = find_stills(&path, &theirs, &send) {
+                send(Err(e));
+            }
+        });
+        Stills { order, thread: Some(thread) }
+    }
+
+    /// Asks for the picture at a time, made to fit into `room`.
+    pub fn show(&self, time: i64, room: (i32, i32)) {
+        self.order.0.lock().unwrap().wanted = Some((time, room));
+        self.order.1.notify_one();
+    }
+}
+
+impl Drop for Stills {
+    /// Waits until the file is closed.
+    fn drop(&mut self) {
+        self.order.0.lock().unwrap().stop = true;
+        self.order.1.notify_one();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn find_stills(path: &Path, order: &(Mutex<Order>, Condvar), send: &impl Fn(Result<Still>)) -> Result<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let mf = Mf::start()?;
+    let mut reader = VideoReader::open(&mf, path, false)?;
+    // The picture that is on the screen until the next one.
+    let (mut shown, mut next) = (None, None);
+    let mut picture = Vec::new();
+    loop {
+        let (time, room) = {
+            let mut o = order.1.wait_while(order.0.lock().unwrap(), |o| o.wanted.is_none() && !o.stop).unwrap();
+            match o.wanted.take() {
+                Some(w) if !o.stop => w,
+                _ => return Ok(()),
+            }
+        };
+        // Going on from here is faster than starting again from the last complete picture.
+        let near = shown.as_ref().is_some_and(|(t, _)| (0..SECOND).contains(&(time + ROUNDED - t)));
+        let mut from = time;
+        if !near {
+            (shown, next) = (None, None);
+            reader.seek(from)?;
+        }
+        loop {
+            if order.0.lock().unwrap().stop {
+                return Ok(());
+            }
+            if next.is_none() {
+                next = reader.next()?;
+            }
+            match &next {
+                Some((t, _)) if shown.is_none() || *t <= time + ROUNDED => shown = next.take(),
+                // The sound can be longer than the pictures.
+                None if shown.is_none() && from > 0 => {
+                    from = (from - SECOND).max(0);
+                    reader.seek(from)?;
+                }
+                _ => break,
+            }
+        }
+        if let Some((_, buffer)) = &shown {
+            reader.unpack(buffer, &mut picture)?;
+            let (w, h) = (reader.size.0 as usize, reader.size.1 as usize);
+            send(Ok(Still { time, size: (w as i32, h as i32), picture: pixels::shrink_nv12(&picture, w, h, room) }));
+        }
+    }
 }

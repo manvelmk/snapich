@@ -340,7 +340,18 @@ impl VideoReader {
 
     /// Reads the next picture into `to`, at `size` and without gaps. Returns its time, or None at the end.
     pub fn picture(&mut self, to: &mut Vec<u8>) -> Result<Option<i64>> {
-        let Some((time, buffer)) = self.read(VIDEO)? else { return Ok(None) };
+        let Some((time, buffer)) = self.next()? else { return Ok(None) };
+        self.unpack(&buffer, to)?;
+        Ok(Some(time))
+    }
+
+    /// The next picture as it comes, with its time, or None at the end.
+    pub fn next(&mut self) -> Result<Option<(i64, IMFMediaBuffer)>> {
+        self.read(VIDEO)
+    }
+
+    /// Copies a picture into `to`, at `size` and without gaps.
+    pub fn unpack(&self, buffer: &IMFMediaBuffer, to: &mut Vec<u8>) -> Result<()> {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let Layout { rows, visible: [left, top, ..], .. } = self.layout;
         to.resize(w * h * 3 / 2, 0);
@@ -370,7 +381,7 @@ impl VideoReader {
                 result?;
             }
         }
-        Ok(Some(time))
+        Ok(())
     }
 
     /// The next bit of sound and its time, or None at the end.

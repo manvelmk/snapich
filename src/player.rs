@@ -2,15 +2,11 @@
 
 use crate::mf::{Mf, SECOND};
 use std::path::Path;
-use std::time::{Duration, Instant};
 use windows::core::{implement, Interface, Result, BSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PostMessageW};
-
-/// Windows sometimes keeps showing the old picture after a jump, so it is told again after this time.
-const REPEAT: Duration = Duration::from_millis(120);
 
 /// Passes on what happens, which arrives on other threads.
 #[implement(IMFMediaEngineNotify)]
@@ -28,14 +24,8 @@ impl IMFMediaEngineNotify_Impl for Events_Impl {
 pub struct Player {
     engine: IMFMediaEngineEx,
     surface: HWND,
-    /// Where to go once an earlier jump has arrived. Dragging asks for more than can be shown.
+    /// Where to go once an earlier jump has arrived.
     wanted: Option<i64>,
-    playing: bool,
-    /// The place that is shown, unless it has played on from there.
-    last: Option<i64>,
-    /// How often to still ask for that place again, and since when it has been there.
-    repeats: u32,
-    arrived: Option<Instant>,
     // Dropped last, as it shuts Media Foundation down.
     _mf: Mf,
 }
@@ -52,32 +42,25 @@ impl Player {
             a.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &events)?;
             a.SetUINT64(&MF_MEDIA_ENGINE_PLAYBACK_HWND, surface.0 as u64)?;
             let engine: IMFMediaEngineEx = factory.CreateInstance(0, &a)?.cast()?;
-            let player = Player { engine, surface, wanted: None, playing: false, last: None, repeats: 0, arrived: None, _mf: mf };
+            let player = Player { engine, surface, wanted: None, _mf: mf };
             let file = player._mf.file(path)?;
             player.engine.SetSourceFromByteStream(&file, &BSTR::from(path.to_string_lossy().as_ref()))?;
             Ok(player)
         }
     }
 
-    pub fn play(&mut self) {
-        self.last = None;
-        self.playing = true;
+    pub fn play(&self) {
         unsafe { _ = self.engine.Play() }
     }
 
-    pub fn pause(&mut self) {
-        self.playing = false;
+    pub fn pause(&self) {
         unsafe { _ = self.engine.Pause() }
     }
 
-    /// Shows the picture at a time, as soon as the one before is there.
+    /// Goes to a time. Only while playing: Windows may keep the old picture on a video that is paused.
     pub fn seek(&mut self, time: i64) {
-        // Going to the same place twice can throw away the picture before it is shown.
-        if self.last != Some(time) {
-            self.last = Some(time).filter(|_| !self.playing);
-            self.wanted = Some(time);
-            self.go_on();
-        }
+        self.wanted = Some(time);
+        self.go_on();
     }
 
     /// Whether a jump is still under way. Starts the next one if there is one.
@@ -85,22 +68,9 @@ impl Player {
         unsafe {
             let ready = self.engine.GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_METADATA.0 as u16;
             if !ready || self.engine.IsSeeking().as_bool() {
-                self.arrived = None;
                 return true;
             }
-            let time = if let Some(time) = self.wanted.take() {
-                self.repeats = 2;
-                time
-            } else if let Some(time) = self.last.filter(|_| self.repeats > 0) {
-                if self.arrived.get_or_insert_with(Instant::now).elapsed() < REPEAT {
-                    return true;
-                }
-                self.repeats -= 1;
-                time
-            } else {
-                return false;
-            };
-            self.arrived = None;
+            let Some(time) = self.wanted.take() else { return false };
             self.engine.SetCurrentTimeEx(time as f64 / SECOND as f64, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL).is_ok()
         }
     }
