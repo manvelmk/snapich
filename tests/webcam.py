@@ -7,7 +7,7 @@ left, top, w, h = map(int, sys.argv[4:8])
 ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
 info = subprocess.run([ffmpeg, "-hide_banner", "-i", file], capture_output=True, text=True, errors="replace").stderr
 length = float(re.search(r"Duration: 00:00:([\d.]+)", info)[1])
-wide, high = map(int, re.search(r"Video:.*? (\d+)x(\d+)", info).groups())
+wide, high = map(int, re.search(r"Video:.*?, (\d+)x(\d+)", info).groups())
 at = at if at >= 0 else length + at
 raw = subprocess.run([ffmpeg, "-loglevel", "error", "-ss", str(at), "-i", file, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
 

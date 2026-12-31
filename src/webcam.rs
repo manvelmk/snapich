@@ -18,10 +18,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// There is a new picture.
-const WM_PICTURE: u32 = WM_APP + 1;
 /// The camera has stopped working.
-const WM_LOST: u32 = WM_APP + 2;
+const WM_LOST: u32 = WM_APP + 1;
 /// How near to the edge the mouse resizes instead of moves.
 const EDGE: i32 = 12;
 const MARGIN: i32 = 24;
@@ -65,6 +63,8 @@ struct View {
     rect: Option<Rect>,
     place: Place,
     camera: (i32, i32),
+    /// The picture that is on the screen.
+    shown: Option<Arc<Picture>>,
     drag: Option<Drag>,
     number: u64,
 }
@@ -121,7 +121,6 @@ pub fn start(name: &str) {
             let result = source::run(&name, &theirs, |p| {
                 if !theirs.load(Relaxed) {
                     *PICTURE.lock().unwrap() = Some(Arc::new(p));
-                    send(WM_PICTURE, 0);
                 }
             });
             if let (Err(e), false) = (result, theirs.load(Relaxed)) {
@@ -130,18 +129,18 @@ pub fn start(name: &str) {
                 while WINDOW.load(Relaxed) == 0 && since.elapsed() < Duration::from_secs(60) && !theirs.load(Relaxed) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                send(WM_LOST, e.code().0 as isize);
+                lost(e.code());
             }
         });
         *c = Some(Camera { stop, thread });
     });
 }
 
-fn send(message: u32, data: isize) {
+fn lost(why: HRESULT) {
     let hwnd = WINDOW.load(Relaxed);
     if hwnd != 0 {
         unsafe {
-            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(data));
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_LOST, WPARAM(0), LPARAM(why.0 as isize));
         }
     }
 }
@@ -167,12 +166,18 @@ pub fn show(area: Rect, origin: (i32, i32), window: Option<HWND>, place: Place) 
         )?;
         let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         let margin = MARGIN * desktop::dpi_at((area.left, area.top)) / 96;
-        VIEW.set(Some(View { hwnd, area, origin, window, margin, rect: None, place, camera: (16, 9), drag: None, number: 0 }));
+        VIEW.set(Some(View { hwnd, area, origin, window, margin, rect: None, place, camera: (16, 9), shown: None, drag: None, number: 0 }));
         STARTING.store(true, Relaxed);
         WINDOW.store(hwnd.0 as isize, Relaxed);
-        send(WM_PICTURE, 0); // the camera may already be running
+        // Looks for new pictures. Unlike posted messages, a timer never holds up the mouse.
+        SetTimer(Some(hwnd), 1, 15, None);
         Ok(())
     }
+}
+
+/// Whether it is there, or about to be.
+pub fn is_shown() -> bool {
+    WINDOW.load(Relaxed) != 0
 }
 
 fn hide() {
@@ -208,10 +213,19 @@ fn explain(code: HRESULT) -> String {
 
 // ---- The picture on the screen ----
 
+/// Shows the newest picture if it is a new one, or if the recorded window has moved.
+fn look(v: &mut View) -> Result<()> {
+    let newest = PICTURE.lock().unwrap().clone();
+    let new = newest.as_ref().map(Arc::as_ptr) != v.shown.as_ref().map(Arc::as_ptr);
+    let moved = v.window.and_then(desktop::window_rect).is_some_and(|now| now != v.area);
+    if new || moved { draw(v) } else { Ok(()) }
+}
+
 /// Shows the newest picture and passes it on to the recorder.
 fn draw(v: &mut View) -> Result<()> {
     let Some(picture) = PICTURE.lock().unwrap().clone() else { return Ok(()) };
     v.camera = (picture.w, picture.h);
+    v.shown = Some(picture.clone());
     // Follows the recorded window, except while that is minimized.
     if let Some(now) = v.window.and_then(desktop::window_rect) {
         let (dx, dy) = (now.left - v.area.left, now.top - v.area.top);
@@ -259,6 +273,12 @@ fn resize(v: &mut View, height: i32) {
     }
 }
 
+/// Where the mouse was at the time of the message that is being handled.
+fn mouse() -> (i32, i32) {
+    let p = unsafe { GetMessagePos() };
+    (p as i16 as i32, (p >> 16) as i16 as i32)
+}
+
 /// Remembers where the webcam is for the next recording.
 fn remember(v: &mut View) -> Option<Place> {
     v.place = Place::of(v.rect?, v.area, v.margin, v.place.round);
@@ -273,15 +293,10 @@ fn store() {
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_PICTURE => {
-            // Only the newest one counts if there are several.
-            let mut m = MSG::default();
-            while unsafe { PeekMessageW(&mut m, Some(hwnd), WM_PICTURE, WM_PICTURE, PM_REMOVE) }.as_bool() {}
-            with(|v| _ = draw(v));
-        }
+        WM_TIMER => _ = with(|v| _ = look(v)),
         WM_LOST => {
             stop();
-            app::problem(&explain(HRESULT(lp.0 as i32)));
+            app::webcam_lost(&explain(HRESULT(lp.0 as i32)));
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_SETCURSOR => unsafe {
@@ -290,7 +305,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             return LRESULT(1);
         },
         WM_LBUTTONDOWN => {
-            let p = desktop::cursor();
+            let p = mouse();
             with(|v| {
                 let Some(r) = v.rect else { return };
                 let (half, at_edge) = edge(v, p);
@@ -299,7 +314,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             unsafe { SetCapture(hwnd) };
         }
         WM_MOUSEMOVE => {
-            let p = desktop::cursor();
+            let p = mouse();
             with(|v| match (v.drag, v.rect) {
                 (Some(Drag::Move(dx, dy)), Some(r)) => {
                     v.rect = Some(r.offset(p.0 + dx - r.left, p.1 + dy - r.top));

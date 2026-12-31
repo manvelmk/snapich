@@ -3,7 +3,7 @@
 
 use crate::app::{self, Progress};
 use crate::audio::{MICROPHONE, SYSTEM};
-use crate::desktop;
+use crate::{desktop, webcam};
 use crate::library_model::clock_text;
 use crate::overlay::{draw_text, text_width, BACKGROUND};
 use crate::pixels::Rect;
@@ -38,7 +38,7 @@ impl Button {
             Button::Sound => "Sound off",
             Button::Microphone if app::records(MICROPHONE) => "Mic on",
             Button::Microphone => "Mic off",
-            Button::Webcam if app::webcam_is_on() => "Webcam on",
+            Button::Webcam if webcam::is_shown() => "Webcam on",
             Button::Webcam => "Webcam off",
             Button::Pause if matches!(app::progress(), Progress::Paused(_)) => "Resume",
             Button::Pause => "Pause",
@@ -223,7 +223,7 @@ fn paint(hwnd: HWND) {
                 let on = match b {
                     Button::Sound => app::records(SYSTEM),
                     Button::Microphone => app::records(MICROPHONE),
-                    Button::Webcam => app::webcam_is_on(),
+                    Button::Webcam => webcam::is_shown(),
                     _ => false,
                 };
                 let color = match (HOVER.get() == Some(b), on) {

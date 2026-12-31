@@ -22,6 +22,11 @@ The bar is not in the recording. Videos are MP4 files (H.264) and cover at most 
 
 Recordings have the computer's sound. The microphone starts off: press `M` before recording, or use
 the switches on the bar at any time. Snapich remembers both.
+
+Your webcam can be part of the video too: press `C` before recording, or use the switch on the bar. It appears in a
+circle that you can drag anywhere in the recorded area. Drag its edge or turn the mouse wheel to resize it, and double
+click it to see the whole picture of the camera. Snapich only uses the camera while you record or choose what to record.
+
 If the computer or Snapich stops suddenly, the recording is saved at the next start.
 
 ## Editing
@@ -57,7 +62,7 @@ Captures are copied to the clipboard and saved in `Pictures\Snapich`. A capture 
 of it, is named after the window. Click the tray icon for the library, or right click it for the settings.
 
 - **Library:** thumbnails of every capture, with search, edit, copy, rename and delete (to the Recycle Bin). Double click opens a capture in the editor, and a right click offers other apps.
-- **Settings:** hotkeys, including one for full screen, the folder, PNG or JPEG, 30 or 60 frames per second and sound for video, and starting with Windows.
+- **Settings:** hotkeys, including one for full screen, the folder, PNG or JPEG, 30 or 60 frames per second sound and webcam for video, and starting with Windows.
 
 A webcam picture in recordings is planned.
 

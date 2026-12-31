@@ -28,13 +28,14 @@ impl Default for Place {
 }
 
 const SMALLEST: i32 = 64;
+/// A webcam can be nearer to the edge than the usual margin.
+const PLACES: std::ops::RangeInclusive<i32> = -500..=1500;
 
 impl Place {
     pub fn parse(text: &str) -> Option<Place> {
         let n: Vec<i32> = text.split(',').map(|n| n.trim().parse().ok()).collect::<Option<_>>()?;
         let &[x, y, size, round] = n.as_slice() else { return None };
-        let all = 0..=1000;
-        (all.contains(&x) && all.contains(&y) && (20..=1000).contains(&size)).then_some(Place { x, y, size, round: round != 0 })
+        (PLACES.contains(&x) && PLACES.contains(&y) && (20..=1000).contains(&size)).then_some(Place { x, y, size, round: round != 0 })
     }
 
     pub fn to_text(self) -> String {
@@ -57,7 +58,7 @@ impl Place {
     pub fn of(r: Rect, area: Rect, margin: i32, round: bool) -> Place {
         let part = |from: i32, room: i32, at: i32| {
             let free = room - 2 * margin;
-            if free > 0 { ((at - from - margin) as f64 * 1000.0 / free as f64).round().clamp(0.0, 1000.0) as i32 } else { 1000 }
+            if free > 0 { ((at - from - margin) as f64 * 1000.0 / free as f64).round().clamp(*PLACES.start() as f64, *PLACES.end() as f64) as i32 } else { 1000 }
         };
         let side = area.width().min(area.height()).max(1);
         Place {
@@ -159,7 +160,7 @@ mod tests {
         }
         let r = Place::default().rect(AREA, 24, (1280, 720));
         assert_eq!((r.width(), r.height(), r.right, r.bottom), (280, 280, 2020 - 24, 1130 - 24));
-        for bad in ["", "1,2,3", "1,2,3,x", "-1,0,300,1", "0,0,5000,1"] {
+        for bad in ["", "1,2,3", "1,2,3,x", "-501,0,300,1", "0,0,5000,1"] {
             assert_eq!(Place::parse(bad), None);
         }
     }
@@ -170,7 +171,9 @@ mod tests {
         let r = Place::default().rect(tiny, 24, (640, 480));
         assert_eq!((r.width(), r.height()), (SMALLEST, SMALLEST));
         let away = Place::of(r.offset(-900, 5000), AREA, 24, true);
-        assert_eq!((away.x, away.y), (0, 1000));
+        assert_eq!((away.x, away.y), (-500, 1500));
+        let corner = r.offset(AREA.right - r.right, AREA.top - r.top);
+        assert_eq!(Place::of(corner, AREA, 24, true).rect(AREA, 24, (640, 480)), corner);
     }
 
     #[test]

@@ -341,8 +341,10 @@ pub fn webcam_is_on() -> bool {
 
 /// Turns the webcam on or off, now and for later recordings.
 pub fn switch_webcam() {
+    // One that failed is still on in the settings, and can be tried again.
+    let on = if is_recording() { webcam::is_shown() } else { webcam_is_on() };
     SETTINGS.with_borrow_mut(|s| {
-        s.webcam = !s.webcam;
+        s.webcam = !on;
         let _ = store(s);
     });
     apply_webcam();
@@ -387,9 +389,10 @@ pub fn webcam_place() -> Place {
     SETTINGS.with_borrow(|s| s.webcam_place)
 }
 
-/// Tells about something that is missing from a recording.
-pub fn problem(text: &str) {
-    notify(MAIN.get(), text);
+/// The recording goes on without it.
+pub fn webcam_lost(why: &str) {
+    record_bar::refresh();
+    notify(MAIN.get(), why);
 }
 
 fn apply_sound() {
