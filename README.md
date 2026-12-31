@@ -85,6 +85,13 @@ Build on Windows with `cargo build --release`, or from Linux with
 `cargo build --release --target x86_64-pc-windows-gnu` and MinGW installed.
 Run the tests with `cargo test`. `installer/package.sh` makes the installer and the portable zip.
 
+## Contributors
+
+- [@manvelmk](https://github.com/manvelmk): idea, product decisions and testing
+- [Claude](https://github.com/claude), an AI by Anthropic: code and automated tests
+
+Bug reports and ideas are welcome in the [issues](https://github.com/manvelmk/snapich/issues), above all from Windows 10.
+
 ## License
 
 MIT. `THIRD-PARTY.txt` lists the components it is built with.
