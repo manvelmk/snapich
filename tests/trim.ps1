@@ -59,13 +59,13 @@ function Seen([string]$what, $looks, [int[]]$allowed) {
   $first = foreach ($s in $allowed) { $f = $looks | Where-Object { [math]::Abs($_.Light - (Light $s)) -le 8 } | Select-Object -First 1; if ($f) { "$s after $($f.At) ms" } else { $odd += "never second $s" } }
   "  ${what}: $(@($looks).Count) looks, seconds $($first -join ', ')"; if ($odd) { $script:failed += "${what}: $($odd | Select-Object -First 5)" }
 }
-$looks = Watch 2300; $v = $looks[-1].Light; Press 0x20; Seen 'playing from 2.5 s' $looks 2, 3, 4
+$looks = Watch 2400; $v = $looks[-1].Light; Press 0x20; Seen 'playing from 2.5 s' $looks 2, 3, 4
 Start-Sleep 1; $p = Video; "  paused: $p"; if ([math]::Abs($p - $v) -gt 24) { $failed += "pausing jumps from $v to $p" }
 
 # Two cuts and Delete take out what is between them. Then the end is dragged from 12 to 10.3 s.
 Click (X 3.3) $strip; Press 0x53; Click (X 8.2) $strip; Press 0x53; Press 0x2E
 Move-To ((X 12) - 4) $strip; Button 2; Move-To (X 11) $strip; Move-To ((X 10.3) - 4) $strip; Shows 'while dragging the end' 10; Button 4
-Click (X 2.5) $strip; Seen 'playing over the gap' (Watch 2300) 2, 3, 8, 9
+Click (X 2.5) $strip; Seen 'playing over the gap' (Watch 3800) 2, 3, 8, 9, 10
 Start-Sleep 3; $a = Video; "  at the end: $a"; if ([math]::Abs($a - (Light 10)) -gt 8) { $failed += 'it did not stop at the end' }
 $result = "$shots\Colors #1 50% edited.mp4"
 $w.Restart(); Press 0x11, 0x53
