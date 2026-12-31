@@ -1129,6 +1129,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             SetCursor(LoadCursorW(None, if on_handle == Some(true) { IDC_SIZEWE } else { IDC_ARROW }).ok());
             return LRESULT(1);
         },
+        // Leaves out the light background that the screen would show for a moment before its first picture.
+        WM_CTLCOLORSTATIC => return LRESULT(unsafe { GetStockObject(NULL_BRUSH) }.0 as isize),
         WM_TIMER => tick(),
         WM_PLAYER => player_event(MF_MEDIA_ENGINE_EVENT(wp.0 as i32)),
         WM_PICTURE => {
