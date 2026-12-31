@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (not released yet)
+## 0.3.0
 
 - Video editor: cut a video into pieces, drag their ends, remove what you don't need, and save the rest as a
   new video. The original stays as it is.
