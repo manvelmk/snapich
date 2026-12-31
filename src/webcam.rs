@@ -15,6 +15,7 @@ use windows::core::{w, Result, HRESULT};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -218,7 +219,24 @@ fn look(v: &mut View) -> Result<()> {
     let newest = PICTURE.lock().unwrap().clone();
     let new = newest.as_ref().map(Arc::as_ptr) != v.shown.as_ref().map(Arc::as_ptr);
     let moved = v.window.and_then(desktop::window_rect).is_some_and(|now| now != v.area);
+    if v.number % 8 == 0 {
+        stay_on_top(v);
+    }
     if new || moved { draw(v) } else { Ok(()) }
+}
+
+/// Other windows can be "always on top" too, and would hide it. Our own may, such as the bar.
+fn stay_on_top(v: &View) {
+    let Some(r) = v.rect else { return };
+    unsafe {
+        let above = WindowFromPoint(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 });
+        let mut owner = 0;
+        GetWindowThreadProcessId(above, Some(&mut owner));
+        if owner != GetCurrentProcessId() {
+            let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = SetWindowPos(v.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, keep);
+        }
+    }
 }
 
 /// Shows the newest picture and passes it on to the recorder.

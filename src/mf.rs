@@ -477,7 +477,10 @@ impl Reader {
             let formats: Vec<_> = types.iter().map(|t| {
                 let size = t.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
                 let rate = t.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(1);
-                ((size >> 32) as u32, size as u32, (rate >> 32) as u32 / (rate as u32).max(1))
+                // Compressed video arrives late, so it only counts if there is nothing else.
+                let slow = t.GetGUID(&MF_MT_SUBTYPE).is_ok_and(|f| [MFVideoFormat_H264, MFVideoFormat_HEVC].contains(&f));
+                let fps = if slow { 0 } else { (rate >> 32) as u32 / (rate as u32).max(1) };
+                ((size >> 32) as u32, size as u32, fps)
             }).collect();
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(VIDEO, true)?;

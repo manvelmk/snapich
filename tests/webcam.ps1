@@ -33,6 +33,8 @@ $a = Wait-Webcam
 $n = 0; [void][U]::GetWindowDisplayAffinity([U]::FindWindowW('SnapichWebcam', [NullString]::Value), [ref]$n); "  affinity $n"; if ($n -ne 0x11) { $failed += 'the webcam window would be recorded' }
 Start-Sleep 3
 $x = [int](($a.L + $a.Right) / 2); $y = [int](($a.T + $a.B) / 2)
+$q = New-Object P; $q.X = $x; $q.Y = $y
+if ([U]::WindowFromPoint($q) -ne [U]::FindWindowW('SnapichWebcam', [NullString]::Value)) { $failed += 'the webcam is covered' }
 Move-To $x $y; Button 2; Move-To ($x - 100) ($y - 50); $m = Webcam; "  on the way at $($m.L),$($m.T)"; Move-To ($x - 300) ($y - 150); Button 4; Move-To ($o.X + 5) ($o.Y + 480)
 $b = Webcam; "  moved to $($b.L),$($b.T)"; if ($b.L -ne $a.L - 300 -or $b.T -ne $a.T - 150) { $failed += 'the webcam did not follow the mouse' }
 Start-Sleep 3
