@@ -3,7 +3,18 @@
 Fast, lightweight screen capture for Windows, written in Rust. The whole program is
 about 1 MB and uses no processor time while it waits.
 
-Built for Windows 11. It is written to work on Windows 10 too, but has not been tested there yet.
+Capture an area, a window or a whole screen, as a picture or as a video with sound and your webcam. Then edit the
+picture or cut the video, without another program.
+
+## Download
+
+Get it from the [latest release](https://github.com/manvelmk/snapich/releases/latest). The setup file installs it without
+administrator rights; the portable zip runs from any folder. The files are not code signed, so Windows may show a
+warning the first time. `SHA256SUMS.txt` lets you check your download.
+
+Built for Windows 11. It is written to work on Windows 10 too, but has not been tested there yet. Reports are welcome.
+
+## Capturing
 
 Press `Ctrl+Alt+S`, or right click the tray icon and choose Capture area or window. The screen freezes, and then:
 
@@ -62,9 +73,7 @@ Captures are copied to the clipboard and saved in `Pictures\Snapich`. A capture 
 of it, is named after the window. Click the tray icon for the library, or right click it for the settings.
 
 - **Library:** thumbnails of every capture, with search, edit, copy, rename and delete (to the Recycle Bin). Double click opens a capture in the editor, and a right click offers other apps.
-- **Settings:** hotkeys, including one for full screen, the folder, PNG or JPEG, 30 or 60 frames per second sound and webcam for video, and starting with Windows.
-
-A webcam picture in recordings is planned.
+- **Settings:** hotkeys, including one for full screen, the folder, PNG or JPEG, 30 or 60 frames per second, sound and webcam for video, and starting with Windows.
 
 ## Privacy
 

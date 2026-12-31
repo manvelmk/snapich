@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (not released yet)
+## 1.0.0
 
 - Your webcam can be part of a recording. Turn it on with C before you record, on the recording bar or in the settings.
   Drag it anywhere, drag its edge to resize it, and double click to change between a circle and the whole picture.
