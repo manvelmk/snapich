@@ -1,5 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-#![cfg_attr(not(windows), allow(dead_code))]
+#![cfg_attr(any(not(windows), feature = "test-camera"), allow(dead_code))]
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod cuts;
@@ -14,6 +14,8 @@ mod project;
 mod mixer;
 mod pixels;
 mod settings;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod webcam_model;
 
 #[cfg(windows)]
 mod app;
@@ -51,6 +53,8 @@ mod startup;
 mod trim;
 #[cfg(windows)]
 mod video_editor;
+#[cfg(windows)]
+mod webcam;
 
 #[cfg(windows)]
 fn main() {

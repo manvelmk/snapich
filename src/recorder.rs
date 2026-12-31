@@ -5,6 +5,7 @@ use crate::capture::{self, Bitmap};
 use crate::mf::{Mf, VideoWriter, SECOND};
 use crate::mixer::{Mixer, RATE};
 use crate::pixels::{self, Rect};
+use crate::webcam::{self, Face};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver};
@@ -203,6 +204,8 @@ fn record(job: &Job, shared: &Shared, problem: impl Fn(String) + Send + 'static)
     while !source.update(&mut clean)? && wait.elapsed() < Duration::from_millis(300) {
         std::thread::sleep(Duration::from_millis(5));
     }
+    webcam::wait_until_ready();
+    let mut face: Option<(Face, Bitmap)> = None;
     let mut sound = Sound::start(shared, problem);
     let mut nv12 = Vec::new();
     let mut pointer = None;
@@ -233,9 +236,18 @@ fn record(job: &Job, shared: &Shared, problem: impl Fn(String) + Send + 'static)
             }
         };
         let now = source.pointer();
-        if new_picture || now != pointer || nv12.is_empty() {
+        let new_face = webcam::face();
+        let moved = new_face.as_ref().map(|f| f.number) != face.as_ref().map(|(f, _)| f.number);
+        if moved {
+            face = new_face.and_then(|f| {
+                let mut b = Bitmap::new(f.w, f.h).ok()?;
+                b.pixels_mut().copy_from_slice(&f.pixels);
+                Some((f, b))
+            });
+        }
+        if new_picture || moved || now != pointer || nv12.is_empty() {
             pointer = now;
-            compose(&clean, &mut frame, pointer);
+            compose(&clean, &mut frame, face.as_ref(), pointer);
             pixels::bgra_to_nv12(frame.pixels(), vw as usize, vh as usize, &mut nv12);
             stats.changed += 1;
         }
@@ -310,18 +322,29 @@ fn save(mf: &Mf, work_file: &Path, result: &Path) -> Result<bool> {
 /// The mouse pointer's shape and position in the picture.
 type Pointer = (isize, i32, i32);
 
-fn compose(clean: &Bitmap, frame: &mut Bitmap, pointer: Option<Pointer>) {
+fn compose(clean: &Bitmap, frame: &mut Bitmap, face: Option<&(Face, Bitmap)>, pointer: Option<Pointer>) {
     unsafe {
         if frame.w <= clean.w && frame.h <= clean.h && clean.w - frame.w < 2 && clean.h - frame.h < 2 {
             let _ = BitBlt(frame.dc, 0, 0, frame.w, frame.h, Some(clean.dc), 0, 0, SRCCOPY);
+            draw_face(frame.dc, face, |v| v);
             draw_pointer(frame.dc, pointer);
         } else {
             // Too large for the encoder, or tiny. The pointer is left at its own size.
             SetStretchBltMode(frame.dc, HALFTONE);
             let _ = StretchBlt(frame.dc, 0, 0, frame.w, frame.h, Some(clean.dc), 0, 0, clean.w, clean.h, SRCCOPY);
+            draw_face(frame.dc, face, |v| (v as i64 * frame.w as i64 / clean.w as i64) as i32);
             let scaled = pointer.map(|(c, x, y)| (c, x * frame.w / clean.w, y * frame.h / clean.h));
             draw_pointer(frame.dc, scaled);
         }
+    }
+}
+
+fn draw_face(dc: HDC, face: Option<&(Face, Bitmap)>, scaled: impl Fn(i32) -> i32) {
+    let Some((f, picture)) = face else { return };
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
+    let [x, y, w, h] = [f.x, f.y, f.w, f.h].map(scaled);
+    unsafe {
+        let _ = GdiAlphaBlend(dc, x, y, w, h, picture.dc, 0, 0, f.w, f.h, blend);
     }
 }
 

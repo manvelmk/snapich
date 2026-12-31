@@ -2,14 +2,19 @@ name: Test
 # This takes about six minutes, so it runs before a release, when the changes go to main, or when started by hand.
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: Run only this part (edit, record or webcam)
+        default: ''
   push:
     branches: [main]
   pull_request:
 permissions:
   contents: read
-# Two halves at the same time. A failed step does not hide what the next ones would say.
+# Three parts at the same time. A failed step does not hide what the next ones would say.
 jobs:
   edit:
+    if: ${{ contains(fromJSON('["", "edit"]'), inputs.only || '') }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -27,6 +32,7 @@ jobs:
         shell: pwsh
         run: tests/editor.ps1 target/release/snapich.exe
   record:
+    if: ${{ contains(fromJSON('["", "record"]'), inputs.only || '') }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -51,3 +57,16 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: tests/trim.ps1 target/release/snapich.exe recordings
+  # Computers without a camera: this version of the program brings its own.
+  webcam:
+    if: ${{ contains(fromJSON('["", "webcam"]'), inputs.only || '') }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked --features test-camera
+      - name: Record with a webcam
+        shell: pwsh
+        run: tests/webcam.ps1 target/release/snapich.exe recordings

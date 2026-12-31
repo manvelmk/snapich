@@ -24,11 +24,12 @@ const EDGE: i32 = 3;
 enum Button {
     Sound,
     Microphone,
+    Webcam,
     Pause,
     Stop,
 }
 
-const BUTTONS: [Button; 4] = [Button::Sound, Button::Microphone, Button::Pause, Button::Stop];
+const BUTTONS: [Button; 5] = [Button::Sound, Button::Microphone, Button::Webcam, Button::Pause, Button::Stop];
 
 impl Button {
     fn text(self) -> &'static str {
@@ -37,6 +38,8 @@ impl Button {
             Button::Sound => "Sound off",
             Button::Microphone if app::records(MICROPHONE) => "Mic on",
             Button::Microphone => "Mic off",
+            Button::Webcam if app::webcam_is_on() => "Webcam on",
+            Button::Webcam => "Webcam off",
             Button::Pause if matches!(app::progress(), Progress::Paused(_)) => "Resume",
             Button::Pause => "Pause",
             Button::Stop => "Stop",
@@ -47,6 +50,7 @@ impl Button {
         let longest = match self {
             Button::Sound => "Sound off",
             Button::Microphone => "Mic off",
+            Button::Webcam => "Webcam off",
             Button::Pause | Button::Stop => "Resume",
         };
         text_width(longest, DPI.get())
@@ -216,7 +220,12 @@ fn paint(hwnd: HWND) {
             let _ = DeleteObject(dot.into());
             draw_text(back, Rect { left: px(28), top: 0, right: px(96), bottom: h }, DPI.get(), &text, None);
             for b in BUTTONS {
-                let on = b == Button::Sound && app::records(SYSTEM) || b == Button::Microphone && app::records(MICROPHONE);
+                let on = match b {
+                    Button::Sound => app::records(SYSTEM),
+                    Button::Microphone => app::records(MICROPHONE),
+                    Button::Webcam => app::webcam_is_on(),
+                    _ => false,
+                };
                 let color = match (HOVER.get() == Some(b), on) {
                     (false, false) => 0x0040_4040,
                     (true, false) => 0x0060_6060,
@@ -279,6 +288,7 @@ extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_LBUTTONUP => match button_at(point(lp)) {
             Some(Button::Sound) => app::switch_sound(SYSTEM),
             Some(Button::Microphone) => app::switch_sound(MICROPHONE),
+            Some(Button::Webcam) => app::switch_webcam(),
             Some(Button::Pause) => app::pause_or_resume(),
             Some(Button::Stop) => app::stop_recording(),
             None => {}

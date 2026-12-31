@@ -6,9 +6,11 @@
 use std::ffi::c_void;
 use std::path::Path;
 use crate::mixer::RATE;
-use windows::core::{s, w, Error, Interface, Result, GUID, HRESULT, HSTRING, PCSTR, PCWSTR};
+use crate::webcam_model::{self, Picture};
+use windows::core::{s, w, Error, Interface, Result, GUID, HRESULT, HSTRING, PCSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
@@ -415,5 +417,129 @@ fn layout(reader: &IMFSourceReader) -> Result<Layout> {
             Err(_) => [0, 0, w, h],
         };
         Ok(Layout { rows: h, stride, visible })
+    }
+}
+
+/// A camera and what it calls itself.
+pub type Found = (String, IMFActivate);
+
+impl Mf {
+    /// Every camera that is connected.
+    pub fn cameras(&self) -> Result<Vec<Found>> {
+        type Find = unsafe extern "system" fn(*mut c_void, *mut *mut Option<IMFActivate>, *mut u32) -> HRESULT;
+        unsafe {
+            let lib = LoadLibraryExW(w!("mf.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+            let find = GetProcAddress(lib, s!("MFEnumDeviceSources")).ok_or_else(Error::from_thread)?;
+            let find = std::mem::transmute::<unsafe extern "system" fn() -> isize, Find>(find);
+            let a = self.attributes()?;
+            a.SetGUID(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)?;
+            let (mut list, mut count) = (std::ptr::null_mut(), 0);
+            find(a.as_raw(), &mut list, &mut count).ok()?;
+            if list.is_null() {
+                return Ok(Vec::new());
+            }
+            let found = (0..count as usize).filter_map(|i| list.add(i).read()).map(|camera| {
+                let (mut name, mut len) = (PWSTR::null(), 0);
+                let known = camera.GetAllocatedString(&MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &mut name, &mut len);
+                let text = if known.is_ok() { name.to_string().unwrap_or_default() } else { String::new() };
+                CoTaskMemFree(Some(name.0 as *const _));
+                (if text.trim().is_empty() { "Webcam".into() } else { text.trim().to_string() }, camera)
+            });
+            let found = found.collect();
+            CoTaskMemFree(Some(list as *const _));
+            Ok(found)
+        }
+    }
+}
+
+/// Reads pictures from a camera, and turns the camera off when it goes away.
+pub struct Reader {
+    reader: IMFSourceReader,
+    camera: IMFActivate,
+}
+
+impl Reader {
+    pub fn open(mf: &Mf, camera: &IMFActivate) -> Result<Reader> {
+        type Create = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
+        unsafe {
+            let source: IMFMediaSource = camera.ActivateObject()?;
+            let lib = LoadLibraryExW(w!("mfreadwrite.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+            let create = GetProcAddress(lib, s!("MFCreateSourceReaderFromMediaSource")).ok_or_else(Error::from_thread)?;
+            let create = std::mem::transmute::<unsafe extern "system" fn() -> isize, Create>(create);
+            let a = mf.attributes()?;
+            // Converts whatever the camera sends into plain pixels.
+            a.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+            let reader: Result<IMFSourceReader> = created(|p| create(source.as_raw(), a.as_raw(), p));
+            // From here on, dropping it closes the camera.
+            let camera = Reader { reader: reader.inspect_err(|_| _ = camera.ShutdownObject())?, camera: camera.clone() };
+            let reader = &camera.reader;
+            let types: Vec<_> = (0..).map_while(|i| reader.GetNativeMediaType(VIDEO, i).ok()).collect();
+            let formats: Vec<_> = types.iter().map(|t| {
+                let size = t.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
+                let rate = t.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(1);
+                ((size >> 32) as u32, size as u32, (rate >> 32) as u32 / (rate as u32).max(1))
+            }).collect();
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader.SetStreamSelection(VIDEO, true)?;
+            if let Some(i) = webcam_model::choose_format(&formats) {
+                reader.SetCurrentMediaType(VIDEO, None, &types[i])?;
+            }
+            let t: IMFMediaType = created(|p| (mf.media_type)(p))?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            reader.SetCurrentMediaType(VIDEO, None, &t)?;
+            Ok(camera)
+        }
+    }
+
+    /// Waits for the next picture.
+    pub fn picture(&mut self) -> Result<Picture> {
+        unsafe {
+            let sample = loop {
+                let (mut flags, mut sample) = (0, None);
+                self.reader.ReadSample(VIDEO, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+                if let Some(s) = sample {
+                    break s;
+                }
+                if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32 != 0 {
+                    return Err(E_FAIL.into()); // such as one that was unplugged
+                }
+            };
+            let t = self.reader.GetCurrentMediaType(VIDEO)?;
+            let size = t.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let (w, h) = ((size >> 32) as usize, size as u32 as usize);
+            let mut pixels = vec![0u32; w * h];
+            // Rows can be stored from the bottom up, and then the distance between them is negative.
+            let mut copy = |top: *const u8, pitch: isize| {
+                for (y, row) in pixels.chunks_exact_mut(w.max(1)).enumerate() {
+                    std::ptr::copy_nonoverlapping(top.offset(y as isize * pitch).cast(), row.as_mut_ptr(), w);
+                }
+            };
+            let buffer = sample.ConvertToContiguousBuffer()?;
+            let (mut from, mut pitch, mut length) = (std::ptr::null_mut(), 0, 0);
+            if let Ok(flat) = buffer.cast::<IMF2DBuffer>() {
+                flat.Lock2D(&mut from, &mut pitch)?;
+                if pitch.unsigned_abs() as usize >= w * 4 {
+                    copy(from, pitch as isize);
+                }
+                flat.Unlock2D()?;
+            } else {
+                buffer.Lock(&mut from, None, Some(&mut length))?;
+                let pitch = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(w as isize * 4, |s| s as i32 as isize);
+                if pitch.unsigned_abs() >= w * 4 && pitch.unsigned_abs() * h <= length as usize {
+                    copy(if pitch < 0 { from.offset(-pitch * (h as isize - 1)) } else { from }, pitch);
+                }
+                buffer.Unlock()?;
+            }
+            Ok(Picture { pixels, w: w as i32, h: h as i32 })
+        }
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.camera.ShutdownObject();
+        }
     }
 }

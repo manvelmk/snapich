@@ -7,8 +7,9 @@ use crate::notice::Saved;
 use crate::overlay::{self, Picked, Picture};
 use crate::settings::{Format, Hotkey, Settings, ALT, CTRL, SHIFT};
 use crate::{
-    capture, desktop, editor, images, library, library_model, notice, output, pixels, record_bar, recorder, settings_window, startup, trim, video_editor,
+    capture, desktop, editor, images, library, library_model, notice, output, pixels, record_bar, recorder, settings_window, startup, trim, video_editor, webcam,
 };
+use crate::webcam_model::Place;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
@@ -45,6 +46,7 @@ thread_local! {
     static SETTINGS: RefCell<Settings> = RefCell::new(Settings::default());
     static SAVES: RefCell<Vec<JoinHandle<()>>> = const { RefCell::new(Vec::new()) };
     static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
+    static MAIN: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -52,6 +54,10 @@ struct Recording {
     recorder: Recorder,
     paused: bool,
     stopping: bool,
+    /// For the webcam: where it may be, the top left corner of what is recorded, and the window if it is one.
+    area: pixels::Rect,
+    origin: (i32, i32),
+    window: Option<HWND>,
 }
 
 /// What the recording bar shows.
@@ -131,6 +137,7 @@ fn run() -> Result<()> {
             Some(instance.into()),
             None,
         )?;
+        MAIN.set(hwnd);
         let off = BOOL::from(true);
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -209,6 +216,7 @@ fn finish_work() {
         r.recorder.stop();
         r.recorder.wait();
     }
+    webcam::stop();
     for t in SAVES.take() {
         let _ = t.join();
     }
@@ -249,12 +257,24 @@ fn start_recording(hwnd: HWND, target: Target, window: Option<HWND>) {
     let name = new_name(window);
     let (dir, work) = match (captures_dir(), output::work_dir()) {
         (Ok(d), Ok(w)) => (d, w),
-        (Err(e), _) | (_, Err(e)) => return notify(hwnd, &format!("Could not start recording: {e}")),
+        (Err(e), _) | (_, Err(e)) => {
+            webcam::stop();
+            return notify(hwnd, &format!("Could not start recording: {e}"));
+        }
     };
     let whole = matches!(target, Target::Area(r) if r == desktop::screen_at((r.left, r.top)));
     let outline = matches!(target, Target::Area(_)) && !whole;
+    // First, so that the bar stays above it. The bar can turn it on later too.
+    let window = match target {
+        Target::Window(h) => Some(HWND(h as *mut _)),
+        _ => None,
+    };
+    let area = if whole { desktop::work_area_at((screen_or_window.left, screen_or_window.top)) } else { screen_or_window };
+    let origin = (screen_or_window.left, screen_or_window.top);
+    show_webcam(area, origin, window);
     // Up before the recording starts, so that it is not in the first pictures on older Windows.
     if let Err(e) = record_bar::open(screen_or_window, outline) {
+        webcam::stop();
         return notify(hwnd, &format!("Could not start recording: {e}"));
     }
     let (fps, sound) = SETTINGS.with_borrow(|s| (s.fps, s.sound));
@@ -276,7 +296,7 @@ fn start_recording(hwnd: HWND, target: Target, window: Option<HWND>) {
             let _ = PostMessageW(Some(HWND(to as *mut _)), msg, WPARAM(0), LPARAM(data));
         }
     });
-    RECORDING.set(Some(Recording { recorder, paused: false, stopping: false }));
+    RECORDING.set(Some(Recording { recorder, paused: false, stopping: false, area, origin, window }));
 }
 
 fn is_recording() -> bool {
@@ -315,6 +335,63 @@ pub fn switch_sound(track: usize) {
     apply_sound();
 }
 
+pub fn webcam_is_on() -> bool {
+    SETTINGS.with_borrow(|s| s.webcam)
+}
+
+/// Turns the webcam on or off, now and for later recordings.
+pub fn switch_webcam() {
+    SETTINGS.with_borrow_mut(|s| {
+        s.webcam = !s.webcam;
+        let _ = store(s);
+    });
+    apply_webcam();
+}
+
+fn apply_webcam() {
+    match RECORDING.with_borrow(|r| r.as_ref().map(|r| (r.area, r.origin, r.window))) {
+        _ if !webcam_is_on() => webcam::stop(),
+        Some((area, origin, window)) => show_webcam(area, origin, window),
+        None if overlay::is_open() => prepare_webcam(true),
+        None => {}
+    }
+    record_bar::refresh();
+}
+
+/// Turns the camera on while an area is being chosen, since it needs a moment, or off again.
+pub fn prepare_webcam(on: bool) {
+    if on && webcam_is_on() {
+        webcam::start(&SETTINGS.with_borrow(|s| s.camera.clone()));
+    } else if !is_recording() {
+        webcam::stop();
+    }
+}
+
+fn show_webcam(area: pixels::Rect, origin: (i32, i32), window: Option<HWND>) {
+    if webcam_is_on() {
+        let (camera, place) = SETTINGS.with_borrow(|s| (s.camera.clone(), s.webcam_place));
+        webcam::start(&camera);
+        let _ = webcam::show(area, origin, window, place); // a recording without it is better than none
+    }
+}
+
+/// The webcam has been moved or changed, which is kept for later recordings.
+pub fn webcam_placed(place: Place) {
+    SETTINGS.with_borrow_mut(|s| {
+        s.webcam_place = place;
+        let _ = store(s);
+    });
+}
+
+pub fn webcam_place() -> Place {
+    SETTINGS.with_borrow(|s| s.webcam_place)
+}
+
+/// Tells about something that is missing from a recording.
+pub fn problem(text: &str) {
+    notify(MAIN.get(), text);
+}
+
 fn apply_sound() {
     RECORDING.with_borrow(|r| {
         if let Some(r) = r {
@@ -338,6 +415,7 @@ fn recording_done(hwnd: HWND, result: std::result::Result<(PathBuf, bool), Strin
     if let Some(r) = RECORDING.take() {
         r.recorder.wait();
     }
+    webcam::stop();
     record_bar::close();
     match result {
         Ok((path, has_sound)) => {
@@ -508,7 +586,8 @@ fn picked(hwnd: HWND, choice: Option<Picked>) {
     match choice {
         Some(Picked::Picture(p, window)) => deliver(hwnd, p, window, overlay::wants_edit()),
         Some(Picked::Video(target, window)) => start_recording(hwnd, target, window),
-        None => {}
+        None if overlay::is_open() => {}
+        None => prepare_webcam(false),
     }
 }
 
@@ -623,8 +702,13 @@ pub fn change_settings(hwnd: HWND, new: Settings) -> std::result::Result<(), Str
         unregister_hotkeys(hwnd); // the window is still open
         return Err(e);
     }
+    let other_camera = SETTINGS.with_borrow(|s| s.webcam != new.webcam || s.camera != new.camera);
     SETTINGS.set(new);
     apply_sound();
+    if other_camera {
+        webcam::stop();
+        apply_webcam();
+    }
     library::changed(); // the folder may be a different one
     Ok(())
 }
@@ -715,6 +799,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             HOTKEY_FULL_SCREEN => capture_full_screen(hwnd),
             overlay::HOTKEY_VIDEO => overlay::toggle_video(hwnd),
             overlay::HOTKEY_MICROPHONE => overlay::toggle_microphone(hwnd),
+            overlay::HOTKEY_WEBCAM => overlay::toggle_webcam(hwnd),
             overlay::HOTKEY_EDIT => overlay::toggle_edit(hwnd),
             overlay::HOTKEY_CANCEL => overlay::hide(hwnd),
             overlay::HOTKEY_SCREEN => picked(hwnd, overlay::pick_screen(hwnd)),

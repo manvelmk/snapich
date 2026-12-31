@@ -48,6 +48,15 @@ impl Rect {
             bottom: self.bottom + dy,
         }
     }
+    /// The same size, moved as little as possible to be inside `o`. In the middle if it is too large.
+    pub fn inside(&self, o: &Rect) -> Rect {
+        let to = |from: i32, len: i32, low: i32, high: i32| {
+            if len > high - low { (low + high - len) / 2 } else { from.clamp(low, high - len) }
+        };
+        let (w, h) = (self.width(), self.height());
+        let (left, top) = (to(self.left, w, o.left, o.right), to(self.top, h, o.top, o.bottom));
+        Rect { left, top, right: left + w, bottom: top + h }
+    }
     /// The nearest point inside this rectangle, which must not be empty.
     pub fn nearest(&self, p: (i32, i32)) -> (i32, i32) {
         (p.0.clamp(self.left, self.right - 1), p.1.clamp(self.top, self.bottom - 1))
@@ -311,6 +320,15 @@ mod tests {
         assert_eq!(shrink(&rgb, 4, 2, (2, 9)), (vec![150 << 16, 20 << 8 | 30], 2, 1));
         assert_eq!(shrink(&rgb, 4, 2, (99, 99)).0[3], 60); // not enlarged
         assert_eq!(shrink(&vec![7; 3 * 5000], 5000, 1, (240, 150)).0, vec![0x070707; 240]);
+    }
+
+    #[test]
+    fn inside_moves_no_further_than_needed() {
+        let r = |left, top, right, bottom| Rect { left, top, right, bottom };
+        let o = r(10, 10, 110, 60);
+        assert_eq!(r(20, 20, 40, 40).inside(&o), r(20, 20, 40, 40));
+        assert_eq!(r(-50, 50, -30, 70).inside(&o), r(10, 40, 30, 60));
+        assert_eq!(r(0, 0, 200, 20).inside(&o), r(-40, 10, 160, 30));
     }
 
     #[test]

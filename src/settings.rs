@@ -1,5 +1,7 @@
 //! What the user can change, and how it is stored. The file is plain `key=value` lines.
 
+use crate::webcam_model::Place;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Png,
@@ -76,6 +78,10 @@ pub struct Settings {
     pub fps: u32,
     /// Whether recordings have the computer's sound and the microphone.
     pub sound: [bool; 2],
+    pub webcam: bool,
+    /// The name of the camera. Empty means the first one.
+    pub camera: String,
+    pub webcam_place: Place,
 }
 
 impl Default for Settings {
@@ -87,6 +93,9 @@ impl Default for Settings {
             format: Format::Png,
             fps: 30,
             sound: [true, false],
+            webcam: false,
+            camera: String::new(),
+            webcam_place: Place::default(),
         }
     }
 }
@@ -104,6 +113,9 @@ impl Settings {
                 "format" if value.trim() == "jpg" => s.format = Format::Jpeg,
                 "sound" => s.sound[0] = value.trim() != "0",
                 "microphone" => s.sound[1] = value.trim() == "1",
+                "webcam" => s.webcam = value.trim() == "1",
+                "camera" => s.camera = value.trim().into(),
+                "webcam_place" => s.webcam_place = Place::parse(value).unwrap_or(s.webcam_place),
                 "fps" if value.trim() == "60" => s.fps = 60,
                 _ => {}
             }
@@ -112,14 +124,17 @@ impl Settings {
     }
     pub fn to_text(&self) -> String {
         format!(
-            "select_hotkey={}\r\nfull_screen_hotkey={}\r\nfolder={}\r\nformat={}\r\nfps={}\r\nsound={}\r\nmicrophone={}\r\n",
+            "select_hotkey={}\r\nfull_screen_hotkey={}\r\nfolder={}\r\nformat={}\r\nfps={}\r\nsound={}\r\nmicrophone={}\r\nwebcam={}\r\ncamera={}\r\nwebcam_place={}\r\n",
             self.select.0,
             self.full_screen.0,
             self.folder,
             self.format.extension(),
             self.fps,
             self.sound[0] as u8,
-            self.sound[1] as u8
+            self.sound[1] as u8,
+            self.webcam as u8,
+            self.camera,
+            self.webcam_place.to_text()
         )
     }
 }
@@ -137,6 +152,9 @@ mod tests {
             format: Format::Jpeg,
             fps: 60,
             sound: [false, true],
+            webcam: true,
+            camera: "HD Webcam (04f2:b6d9)".into(),
+            webcam_place: Place { x: 0, y: 1000, size: 400, round: false },
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
         assert_eq!(Settings::parse(&Settings::default().to_text()), Settings::default());
@@ -145,7 +163,7 @@ mod tests {
     #[test]
     fn damaged_settings_fall_back_to_defaults() {
         let unsafe_key = b'S' as u16;
-        let text = format!("junk\nselect_hotkey={unsafe_key}\nfull_screen_hotkey=x\nformat=bmp\nfps=7\nmicrophone=yes");
+        let text = format!("junk\nselect_hotkey={unsafe_key}\nfull_screen_hotkey=x\nformat=bmp\nfps=7\nmicrophone=yes\nwebcam=on\nwebcam_place=9");
         assert_eq!(Settings::parse(&text), Settings::default());
     }
 

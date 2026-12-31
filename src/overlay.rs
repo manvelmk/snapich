@@ -22,13 +22,14 @@ pub const HOTKEY_ALL: i32 = 12;
 pub const HOTKEY_VIDEO: i32 = 13;
 pub const HOTKEY_MICROPHONE: i32 = 14;
 pub const HOTKEY_EDIT: i32 = 15;
+pub const HOTKEY_WEBCAM: i32 = 16;
 pub const BACKGROUND: COLORREF = COLORREF(0x0020_2020);
 /// Dark teal, like the dimmed screen behind it.
 const LABEL: COLORREF = COLORREF(0x0033_2e0a);
 const BLUE: COLORREF = COLORREF(0x00ff_9c2d);
 
 const PHOTO_HINT: &str = "Drag: area     Click: window     Shift+drag: part of a window     Enter: this screen     Ctrl+A: all screens     E: edit is off     V: record video     Esc: cancel";
-const VIDEO_HINT: &str = "RECORD VIDEO     Drag: area     Click: window     Enter: this screen     M: microphone is off     V: screenshot     Esc: cancel";
+const VIDEO_HINT: &str = "RECORD VIDEO     Drag: area     Click: window     Enter: this screen     M: microphone is off     C: webcam is off     V: screenshot     Esc: cancel";
 
 struct Frozen {
     image: Bitmap,
@@ -100,6 +101,7 @@ pub fn show(hwnd: HWND, video: bool) -> Result<()> {
     FROZEN.set(Some(Frozen { image, dimmed, origin: (x, y), windows, screen, dpi: desktop::dpi_at(at) }));
     VIDEO.set(video);
     EDIT.set(false);
+    app::prepare_webcam(video);
     DRAG.set(None);
     HOVER.set(target_at((at.0 - x, at.1 - y)));
 
@@ -117,18 +119,21 @@ pub fn show(hwnd: HWND, video: bool) -> Result<()> {
     Ok(())
 }
 
-const KEYS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 6] = [
+const KEYS: [(i32, HOT_KEY_MODIFIERS, VIRTUAL_KEY); 7] = [
     (HOTKEY_CANCEL, HOT_KEY_MODIFIERS(0), VK_ESCAPE),
     (HOTKEY_SCREEN, HOT_KEY_MODIFIERS(0), VK_RETURN),
     (HOTKEY_ALL, MOD_CONTROL, VK_A),
     (HOTKEY_VIDEO, HOT_KEY_MODIFIERS(0), VK_V),
     (HOTKEY_MICROPHONE, HOT_KEY_MODIFIERS(0), VK_M),
     (HOTKEY_EDIT, HOT_KEY_MODIFIERS(0), VK_E),
+    (HOTKEY_WEBCAM, HOT_KEY_MODIFIERS(0), VK_C),
 ];
 
 /// Closes the selection screen. Does nothing if it is not open.
 pub fn hide(hwnd: HWND) {
-    drop(close(hwnd));
+    if close(hwnd).is_some() {
+        app::prepare_webcam(false);
+    }
 }
 
 fn close(hwnd: HWND) -> Option<Frozen> {
@@ -152,8 +157,10 @@ pub fn is_open() -> bool {
 
 fn hint() -> String {
     match VIDEO.get() {
-        true if app::records(MICROPHONE) => VIDEO_HINT.replace("is off", "is ON"),
-        true => VIDEO_HINT.into(),
+        true => {
+            let on = [("microphone is off", app::records(MICROPHONE)), ("webcam is off", app::webcam_is_on())];
+            on.iter().filter(|s| s.1).fold(VIDEO_HINT.into(), |hint: String, (s, _)| hint.replace(s, &s.replace("off", "ON")))
+        }
         false if EDIT.get() => PHOTO_HINT.replace("is off", "is ON"),
         false => PHOTO_HINT.into(),
     }
@@ -171,6 +178,7 @@ fn hint_rect(f: &Frozen) -> Rect {
 /// Switches between taking a picture and recording.
 pub fn toggle_video(hwnd: HWND) {
     VIDEO.set(!VIDEO.get());
+    app::prepare_webcam(VIDEO.get());
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
@@ -194,6 +202,16 @@ pub fn toggle_edit(hwnd: HWND) {
 pub fn toggle_microphone(hwnd: HWND) {
     if VIDEO.get() {
         app::switch_sound(MICROPHONE);
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+}
+
+/// Turns the webcam on or off before a recording.
+pub fn toggle_webcam(hwnd: HWND) {
+    if VIDEO.get() {
+        app::switch_webcam();
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
         }

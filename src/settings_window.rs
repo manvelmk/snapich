@@ -2,7 +2,7 @@
 
 use crate::app;
 use crate::settings::{Format, Hotkey, Settings};
-use crate::{desktop, startup};
+use crate::{desktop, startup, webcam};
 use std::cell::Cell;
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -27,6 +27,10 @@ const STARTUP: i32 = 15;
 const FPS: i32 = 16;
 const SOUND: i32 = 17;
 const MICROPHONE: i32 = 18;
+const WEBCAM: i32 = 19;
+const CAMERA: i32 = 20;
+/// Stands for no particular camera.
+const ANY_CAMERA: &str = "First webcam found";
 
 thread_local! {
     static WINDOW: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
@@ -69,7 +73,7 @@ pub fn open(owner: HWND, s: &Settings, folder: &str) -> Result<()> {
         let (dpi, screen) = (desktop::dpi_at(at), desktop::screen_at(at));
         let px = |v: i32| v * dpi / 96;
         let style = WS_CAPTION | WS_SYSMENU;
-        let mut r = RECT { left: 0, top: 0, right: px(460), bottom: px(348) };
+        let mut r = RECT { left: 0, top: 0, right: px(460), bottom: px(408) };
         AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi as u32)?;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let hwnd = CreateWindowExW(
@@ -134,11 +138,16 @@ pub fn open(owner: HWND, s: &Settings, folder: &str) -> Result<()> {
             let b = add(BUTTON, text, tab | BS_AUTOCHECKBOX as u32, id, 172, y, 272, 24);
             SendMessageW(b, BM_SETCHECK, Some(WPARAM(on as usize)), None);
         }
-        let startup = add(BUTTON, "Start with Windows", tab | BS_AUTOCHECKBOX as u32, STARTUP, 172, 252, 272, 24);
+        let webcam = add(BUTTON, "Show the webcam in recordings", tab | BS_AUTOCHECKBOX as u32, WEBCAM, 172, 246, 272, 24);
+        SendMessageW(webcam, BM_SETCHECK, Some(WPARAM(s.webcam as usize)), None);
+        // Looking for cameras takes a moment, so that waits until the list is opened.
+        let camera = add(w!("COMBOBOX"), "", tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0, CAMERA, 172, 274, 272, 240);
+        fill_cameras(camera, &s.camera, &[]);
+        let startup = add(BUTTON, "Start with Windows", tab | BS_AUTOCHECKBOX as u32, STARTUP, 172, 312, 272, 24);
         SendMessageW(startup, BM_SETCHECK, Some(WPARAM(startup::is_on() as usize)), None);
-        add(STATIC, concat!("Snapich ", env!("CARGO_PKG_VERSION")), 0, 0, 16, 310, 250, 20);
-        add(BUTTON, "Save", tab | BS_DEFPUSHBUTTON as u32, SAVE, 278, 304, 80, 28);
-        add(BUTTON, "Cancel", tab, CANCEL, 364, 304, 80, 28);
+        add(STATIC, concat!("Snapich ", env!("CARGO_PKG_VERSION")), 0, 0, 16, 370, 250, 20);
+        add(BUTTON, "Save", tab | BS_DEFPUSHBUTTON as u32, SAVE, 278, 364, 80, 28);
+        add(BUTTON, "Cancel", tab, CANCEL, 364, 364, 80, 28);
 
         for (control, hotkey) in [(select, s.select), (full, s.full_screen)] {
             SendMessageW(control, HKM_SETHOTKEY, Some(WPARAM(hotkey.0 as usize)), None);
@@ -154,6 +163,21 @@ pub fn open(owner: HWND, s: &Settings, folder: &str) -> Result<()> {
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(select));
         Ok(())
+    }
+}
+
+/// Lists the cameras with `chosen` selected, also if it is not connected now.
+fn fill_cameras(list: HWND, chosen: &str, found: &[String]) {
+    let missing = (!chosen.is_empty() && !found.iter().any(|f| f == chosen)).then(|| chosen.to_string());
+    let all: Vec<&str> = std::iter::once(ANY_CAMERA).chain(found.iter().chain(&missing).map(|s| s.as_str())).collect();
+    unsafe {
+        SendMessageW(list, CB_RESETCONTENT, None, None);
+        for name in &all {
+            let name = HSTRING::from(*name);
+            SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(name.as_ptr() as isize)));
+        }
+        let index = all.iter().skip(1).position(|n| *n == chosen).map_or(0, |i| i + 1);
+        SendMessageW(list, CB_SETCURSEL, Some(WPARAM(index)), None);
     }
 }
 
@@ -196,6 +220,9 @@ fn save(hwnd: HWND) {
         format: if send(FORMAT, CB_GETCURSEL) == 1 { Format::Jpeg } else { Format::Png },
         fps: if send(FPS, CB_GETCURSEL) == 1 { 60 } else { 30 },
         sound: [SOUND, MICROPHONE].map(|id| send(id, BM_GETCHECK) == 1),
+        webcam: send(WEBCAM, BM_GETCHECK) == 1,
+        camera: Some(text(item(hwnd, CAMERA))).filter(|c| c != ANY_CAMERA).unwrap_or_default(),
+        webcam_place: app::webcam_place(),
     };
     unsafe {
         let start = send(STARTUP, BM_GETCHECK) == 1;
@@ -234,6 +261,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             SAVE => save(hwnd),
             CANCEL => unsafe { _ = DestroyWindow(hwnd) },
             BROWSE => _ = browse(hwnd),
+            CAMERA if (wp.0 >> 16) as u32 == CBN_DROPDOWN => {
+                let list = item(hwnd, CAMERA);
+                let chosen = Some(text(list)).filter(|c| c != ANY_CAMERA).unwrap_or_default();
+                fill_cameras(list, &chosen, &webcam::names());
+            }
             _ => {}
         },
         WM_CLOSE => unsafe { _ = DestroyWindow(hwnd) },
