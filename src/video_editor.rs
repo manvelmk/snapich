@@ -455,6 +455,10 @@ fn got_still(still: Result<Still>) {
                 e.moving = false;
                 unsafe { _ = ShowWindow(e.screen, SW_HIDE) };
             }
+            // The player goes there too, unseen, so that playing starts without a wait.
+            if let Some(p) = e.player.as_mut().filter(|p| !e.playing && time == e.asked && (p.time() - time).abs() > e.step) {
+                p.seek(time);
+            }
             e.size.replace(size).is_none()
         }
         Err(why) => {
