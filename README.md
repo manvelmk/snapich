@@ -42,7 +42,7 @@ to keep them; your pictures stay as they are.
 
 ## Cutting videos
 
-Click the notification that appears after a recording, or choose Edit in the library.
+Click the notification that appears after a recording, or double click a video in the library.
 
 - Drag the blue ends of the timeline to trim the video.
 - Press `S` to cut at the red line, as often as you like. Click a piece and press Delete to remove it, or drag its ends.
@@ -56,7 +56,7 @@ Click the notification that appears after a recording, or choose Edit in the lib
 Captures are copied to the clipboard and saved in `Pictures\Snapich`. A capture of a window, or of a part
 of it, is named after the window. Click the tray icon for the library, or right click it for the settings.
 
-- **Library:** thumbnails of every capture, with search, edit, copy, rename and delete (to the Recycle Bin). Videos open in your usual player.
+- **Library:** thumbnails of every capture, with search, edit, copy, rename and delete (to the Recycle Bin). Double click opens a capture in the editor, and a right click offers other apps.
 - **Settings:** hotkeys, including one for full screen, the folder, PNG or JPEG, 30 or 60 frames per second and sound for video, and starting with Windows.
 
 A webcam picture in recordings is planned.

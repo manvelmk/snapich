@@ -23,6 +23,8 @@ pub const HOTKEY_VIDEO: i32 = 13;
 pub const HOTKEY_MICROPHONE: i32 = 14;
 pub const HOTKEY_EDIT: i32 = 15;
 pub const BACKGROUND: COLORREF = COLORREF(0x0020_2020);
+/// Dark teal, like the dimmed screen behind it.
+const LABEL: COLORREF = COLORREF(0x0033_2e0a);
 const BLUE: COLORREF = COLORREF(0x00ff_9c2d);
 
 const PHOTO_HINT: &str = "Drag: area     Click: window     Shift+drag: part of a window     Enter: this screen     Ctrl+A: all screens     E: edit is off     V: record video     Esc: cancel";
@@ -405,10 +407,10 @@ fn draw(dc: HDC, f: &Frozen, d: Rect) {
             }
             let _ = DeleteObject(brush.into());
             let (label, dpi) = label_rect(f, *r, text);
-            draw_text(dc, label, dpi, text, Some(BACKGROUND));
+            draw_text(dc, label, dpi, text, Some(LABEL));
         }
         if dragged().is_none() {
-            draw_text(dc, hint_rect(f), f.dpi, &hint(), Some(if VIDEO.get() { RED } else { BACKGROUND }));
+            draw_text(dc, hint_rect(f), f.dpi, &hint(), Some(if VIDEO.get() { RED } else { LABEL }));
         }
     }
 }

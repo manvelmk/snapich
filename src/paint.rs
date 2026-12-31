@@ -302,7 +302,7 @@ impl Canvas<'_> {
     }
 }
 
-fn mix(under: u32, over: u32, cover: u32) -> u32 {
+pub fn mix(under: u32, over: u32, cover: u32) -> u32 {
     let part = |shift: u32| {
         let (u, o) = (under >> shift & 255, over >> shift & 255);
         (u * (255 - cover) + o * cover + 127) / 255 << shift

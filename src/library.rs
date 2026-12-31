@@ -697,10 +697,9 @@ fn context_menu(hwnd: HWND) {
     }
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let video = chosen[0].is_video();
         for (id, text) in [
-            (EDIT, if video { w!("Edit") } else { w!("Edit\tEnter") }),
-            (OPEN, if video { w!("Open in another app\tEnter") } else { w!("Open in another app") }),
+            (EDIT, w!("Edit\tEnter")),
+            (OPEN, if chosen[0].is_video() { w!("Play in another app") } else { w!("Open in another app") }),
             (COPY, w!("Copy\tCtrl+C")),
             (RENAME, w!("Rename\tF2")),
             (SHOW, w!("Show in folder")),
@@ -773,8 +772,7 @@ fn notify(lp: LPARAM) -> LRESULT {
             });
         }
         LVN_ITEMCHANGED | LVN_ODSTATECHANGED => update_status(),
-        // Videos are more often watched than cut.
-        LVN_ITEMACTIVATE => command(if selected().first().is_some_and(|e| e.is_video()) { OPEN } else { EDIT }),
+        LVN_ITEMACTIVATE => command(EDIT),
         LVN_ENDLABELEDITW => {
             let it = unsafe { &(*(lp.0 as *const NMLVDISPINFOW)).item };
             if !it.pszText.is_null() {

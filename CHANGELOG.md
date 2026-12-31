@@ -6,6 +6,8 @@
   new video. The original stays as it is.
 - After a recording, a small notification shows it. Click it to cut or trim the video.
 - A click on the tray icon opens the library. While recording, it still stops the recording.
+- Double click on a video in the library opens it in the editor. Your usual player is in the right click menu.
+- The dimmed screen while you choose what to capture is dark teal.
 - Captures and recordings of a window are named after that window.
 - Settings show the version.
 - In the editor, the tip for the first bubble no longer covers the color buttons.

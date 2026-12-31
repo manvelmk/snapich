@@ -3,6 +3,7 @@
 
 use crate::capture::Bitmap;
 use crate::cuts::{handle_at, handle_size, time_text, Cuts, Edge, Next, SECOND};
+use crate::paint::mix;
 use crate::player::Player;
 use crate::pixels::Rect;
 use crate::trim::{self, Progress, Small};
@@ -27,6 +28,7 @@ const WM_DONE: u32 = WM_APP + 3;
 const TICK: usize = 1;
 
 // Sizes at 100% scaling.
+const ICON: i32 = 12;
 const TOP: i32 = 44;
 const EDGE: i32 = 14;
 const STRIP: i32 = 56;
@@ -616,7 +618,8 @@ impl Editor {
         let mut buttons = Vec::new();
         for (action, text, widest, group, on, enabled) in items {
             x += if group { self.px(12) } else { self.px(3) };
-            let w = self.text_width(text).max(self.text_width(widest)) + self.px(18);
+            let icon = if action == Play { self.px(ICON + 6) } else { 0 };
+            let w = self.text_width(text).max(self.text_width(widest)) + icon + self.px(18);
             let left = if action == Save { (self.client().0 - self.px(EDGE) - w).max(x) } else { x };
             let at = Rect { left, top: self.px(8), right: left + w, bottom: self.px(36) };
             x = at.right;
@@ -656,7 +659,7 @@ impl Editor {
         if w <= 0 || h <= 0 {
             return Ok(());
         }
-        let back = Bitmap::new(w, h)?;
+        let mut back = Bitmap::new(w, h)?;
         fill(back.dc, Rect { left: 0, top: 0, right: w, bottom: h }, 0xf7f7f7);
         let room = self.room();
         fill(back.dc, room, 0x202020);
@@ -668,7 +671,17 @@ impl Editor {
                 _ => 0xeeeeee,
             };
             fill(back.dc, b.at, color);
-            self.write(back.dc, b.at, &b.text, if b.enabled { 0x202020 } else { 0xb0b0b0 }, DT_CENTER);
+            let color = if b.enabled { 0x202020 } else { 0xb0b0b0 };
+            let mut at = b.at;
+            if b.action == Action::Play {
+                let size = self.px(ICON);
+                let place = (at.left + self.px(9), at.top + (at.height() - size) / 2);
+                icon(&mut back, place, size, self.playing, color);
+                at.left += self.px(9 + 6) + size;
+                self.write(back.dc, at, &b.text, color, DT_LEFT);
+            } else {
+                self.write(back.dc, at, &b.text, color, DT_CENTER);
+            }
         }
 
         let strip = self.timeline();
@@ -758,6 +771,28 @@ fn fill(dc: HDC, r: Rect, color: u32) {
         let brush = CreateSolidBrush(swap(color));
         FillRect(dc, &to_win(r), brush);
         let _ = DeleteObject(brush.into());
+    }
+}
+
+/// Draws the sign for playing, or for a pause, with smooth edges.
+fn icon(back: &mut Bitmap, (left, top): (i32, i32), size: i32, pause: bool, color: u32) {
+    let (w, h, n) = (back.w, back.h, size as f32);
+    let pixels = back.pixels_mut();
+    for (x, y) in (0..size).flat_map(|y| (0..size).map(move |x| (x, y))) {
+        let (px, py) = (left + x, top + y);
+        if px < 0 || py < 0 || px >= w || py >= h {
+            continue;
+        }
+        // How much of this pixel lies between two places on its row.
+        let part = |from: f32, to: f32| ((x + 1) as f32).min(to) - (x as f32).max(from);
+        let cover = if pause {
+            part(n * 0.12, n * 0.40).max(0.0) + part(n * 0.60, n * 0.88).max(0.0)
+        } else {
+            let tip = n * 0.92 * (1.0 - ((y as f32 + 0.5) * 2.0 / n - 1.0).abs());
+            part(n * 0.08, n * 0.08 + tip).max(0.0)
+        };
+        let under = &mut pixels[(py * w + px) as usize];
+        *under = mix(*under, color, (cover * 255.0) as u32);
     }
 }
 

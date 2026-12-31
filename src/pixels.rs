@@ -90,7 +90,10 @@ pub fn dib_from_rgb(rgb: &[u8], w: i32, h: i32) -> Vec<u8> {
     out
 }
 
-/// Writes a half-brightness copy of `src` into `dst`, split across a few threads.
+/// What black becomes in the dimmed copy of the screen.
+const TEAL: u32 = 0x00_2e32;
+
+/// Writes a copy of `src` in half brightness and tinted dark teal into `dst`, split across a few threads.
 pub fn dim(src: &[u32], dst: &mut [u32]) {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     let chunk = src.len().div_ceil(threads).max(1);
@@ -98,7 +101,7 @@ pub fn dim(src: &[u32], dst: &mut [u32]) {
         for (d, s) in dst.chunks_mut(chunk).zip(src.chunks(chunk)) {
             scope.spawn(move || {
                 for (d, s) in d.iter_mut().zip(s) {
-                    *d = (s >> 1) & 0x007f_7f7f;
+                    *d = ((s >> 1) & 0x007f_7f7f) + TEAL; // at most 0x7f + 0x32, so no channel overflows
                 }
             });
         }
@@ -311,16 +314,16 @@ mod tests {
     }
 
     #[test]
-    fn dim_halves_each_channel() {
+    fn dim_halves_each_channel_and_adds_teal() {
         let mut out = [0];
         dim(&[0xffff_8001], &mut out);
-        assert_eq!(out, [0x007f_4000]);
+        assert_eq!(out, [0x007f_6e32]);
 
         // Large enough to be split, with a length no thread count divides evenly.
         let src: Vec<u32> = (0..100_003).collect();
         let mut out = vec![0; src.len()];
         dim(&src, &mut out);
-        assert!(src.iter().zip(&out).all(|(s, d)| *d == (s >> 1) & 0x007f_7f7f));
+        assert!(src.iter().zip(&out).all(|(s, d)| *d == ((s >> 1) & 0x007f_7f7f) + TEAL));
     }
 
     #[test]
